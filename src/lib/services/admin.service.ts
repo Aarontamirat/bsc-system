@@ -8,8 +8,25 @@ import {
   ScorecardServiceError,
   type ScorecardActor,
 } from "@/lib/services/scorecard.service";
+import {
+  assertValidDepartmentParent,
+  resolveDepartmentScope,
+} from "@/lib/department-scope";
+import { isAdministrationDepartmentName } from "@/lib/administration";
+import { defaultHomeGrant, DEPARTMENT_PERMISSIONS, type DepartmentAccessGrant } from "@/lib/department-permissions";
 
-export type DepartmentInput = { name: string; description?: string };
+export type DepartmentInput = {
+  name: string;
+  description?: string;
+  /**
+   * Optional organisational parent, for supervision and visibility only.
+   *
+   * On update, `undefined` means "leave the current parent alone" — an actor
+   * who is not allowed to re-parent must not accidentally detach a department
+   * simply by not submitting the field.
+   */
+  parentId?: string | null;
+};
 
 export type UserInput = {
   username: string;
@@ -89,24 +106,92 @@ async function getActiveDepartment(departmentId: string) {
   return department;
 }
 
+/**
+ * Departments an administrator may see in the administration screens.
+ *
+ * A company-wide Administration administrator sees every department. Any other
+ * administrator sees their own department plus its descendants, recursively —
+ * the descendants are marked read-only because supervision is not ownership.
+ */
 export async function listDepartments(actor: ScorecardActor) {
   assertAdministrator(actor);
 
-  return prisma.department.findMany({
-    where: actor.canAdministerAllDepartments
-      ? undefined
-      : { id: actor.departmentId },
+  const scope = await resolveDepartmentScope(actor);
+
+  if (scope.viewableDepartmentIds.length === 0) {
+    return [];
+  }
+
+  const departments = await prisma.department.findMany({
+    where: { id: { in: scope.viewableDepartmentIds } },
     orderBy: { name: "asc" },
     include: {
+      parent: { select: { id: true, name: true } },
       _count: {
         select: {
           users: true,
           scorecards: true,
           responsibleActivities: true,
+          children: true,
         },
       },
     },
   });
+
+  const writable = new Set(scope.writableDepartmentIds);
+
+  return departments.map((department) => ({
+    ...department,
+    canManage: writable.has(department.id),
+  }));
+}
+
+/** Every department, used to populate parent selectors. */
+export async function listDepartmentOptions(actor: ScorecardActor) {
+  assertAdministrator(actor);
+
+  return prisma.department.findMany({
+    where: actor.canAdministerAllDepartments ? undefined : { id: actor.departmentId },
+    select: { id: true, name: true, isActive: true, parentId: true },
+    orderBy: { name: "asc" },
+  });
+}
+
+/**
+ * Re-parenting and parent selection are company-wide operations: a department
+ * administrator must not be able to reshape the organization chart, which
+ * would silently change what other administrators can see.
+ */
+async function resolveParentId(
+  actor: ScorecardActor,
+  parentId: string | null | undefined,
+): Promise<string | null> {
+  const normalized = parentId?.trim() ? parentId.trim() : null;
+
+  if (normalized === null) {
+    return null;
+  }
+
+  if (!actor.canAdministerAllDepartments) {
+    throw new ScorecardServiceError(
+      "Only Administration department administrators can change where a department sits in the organization.",
+      "FORBIDDEN",
+    );
+  }
+
+  const parent = await prisma.department.findUnique({
+    where: { id: normalized },
+    select: { id: true, isActive: true },
+  });
+
+  if (!parent) {
+    throw new ScorecardServiceError(
+      "The selected parent department does not exist.",
+      "VALIDATION_ERROR",
+    );
+  }
+
+  return normalized;
 }
 
 export async function createDepartment(
@@ -123,11 +208,27 @@ export async function createDepartment(
     );
   }
 
+  const parentId = await resolveParentId(actor, input.parentId);
+
+  const duplicate = await prisma.department.findFirst({
+    where: { name: { equals: name, mode: "insensitive" } },
+    select: { id: true },
+  });
+
+  if (duplicate) {
+    throw new ScorecardServiceError(
+      "A department with this name already exists.",
+      "CONFLICT",
+    );
+  }
+
   return prisma.department.create({
     data: {
       name,
       description: input.description?.trim() || null,
       isActive: true,
+      parentId,
+      userAccess: { create: { userId: actor.userId, canView: true, canCreate: true, canEdit: true, canDelete: true, canReview: true } },
     },
   });
 }
@@ -139,7 +240,7 @@ export async function updateDepartment(
 ) {
   const department = await prisma.department.findUnique({
     where: { id: departmentId },
-    select: { id: true, name: true },
+    select: { id: true, name: true, parentId: true },
   });
 
   if (!department) {
@@ -156,14 +257,61 @@ export async function updateDepartment(
     );
   }
 
-  if (
-    department.name.trim().toLocaleLowerCase() === "administration" &&
-    (name.toLocaleLowerCase() !== "administration" || !input.isActive)
-  ) {
+  if (isAdministrationDepartmentName(department.name)) {
+    if (!isAdministrationDepartmentName(name) || !input.isActive) {
+      throw new ScorecardServiceError(
+        "The Administration department must remain active and keep its name.",
+        "CONFLICT",
+      );
+    }
+  }
+
+  const duplicate = await prisma.department.findFirst({
+    where: {
+      name: { equals: name, mode: "insensitive" },
+      NOT: { id: department.id },
+    },
+    select: { id: true },
+  });
+
+  if (duplicate) {
     throw new ScorecardServiceError(
-      "The Administration department must remain active and keep its name.",
+      "Another department already uses this name.",
       "CONFLICT",
     );
+  }
+
+  // Deactivating a department that still has active children would leave them
+  // reachable only through a hidden parent, so it is refused explicitly.
+  if (!input.isActive) {
+    const activeChildren = await prisma.department.count({
+      where: { parentId: department.id, isActive: true },
+    });
+
+    if (activeChildren > 0) {
+      throw new ScorecardServiceError(
+        "This department still has active sub-departments. Move or deactivate them first.",
+        "CONFLICT",
+      );
+    }
+  }
+
+  const parentChangeRequested = input.parentId !== undefined;
+  let parentId: string | null = department.parentId;
+
+  if (parentChangeRequested) {
+    parentId = await resolveParentId(actor, input.parentId);
+  }
+
+  if (isAdministrationDepartmentName(name) && parentId !== null) {
+    throw new ScorecardServiceError(
+      "The Administration department is the top of the hierarchy and cannot report to another department.",
+      "VALIDATION_ERROR",
+    );
+  }
+
+  if (parentChangeRequested) {
+    await assertValidDepartmentParent(department.id, parentId);
   }
 
   return prisma.department.update({
@@ -172,6 +320,7 @@ export async function updateDepartment(
       name,
       description: input.description?.trim() || null,
       isActive: input.isActive,
+      ...(parentChangeRequested ? { parentId } : {}),
     },
   });
 }
@@ -188,6 +337,7 @@ export async function deleteDepartment(
           users: true,
           scorecards: true,
           responsibleActivities: true,
+          children: true,
         },
       },
     },
@@ -199,7 +349,7 @@ export async function deleteDepartment(
 
   assertDepartmentScope(actor, department.id);
 
-  if (department.name.trim().toLocaleLowerCase() === "administration") {
+  if (isAdministrationDepartmentName(department.name)) {
     throw new ScorecardServiceError(
       "The Administration department cannot be deleted.",
       "CONFLICT",
@@ -213,6 +363,13 @@ export async function deleteDepartment(
   ) {
     throw new ScorecardServiceError(
       "This department is referenced by users, scorecards, or activities. Deactivate it instead of deleting history.",
+      "CONFLICT",
+    );
+  }
+
+  if (department._count.children > 0) {
+    throw new ScorecardServiceError(
+      "This department still has sub-departments. Move them to another parent first.",
       "CONFLICT",
     );
   }
@@ -235,6 +392,7 @@ export async function listUsers(actor: ScorecardActor) {
         createdAt: true,
         updatedAt: true,
         department: { select: { name: true } },
+        departmentAccess: { include: { department: { select: { name: true } } }, orderBy: { department: { name: "asc" } } },
       },
     });
   }
@@ -254,6 +412,7 @@ export async function listUsers(actor: ScorecardActor) {
       createdAt: true,
       updatedAt: true,
       department: { select: { name: true } },
+      departmentAccess: { include: { department: { select: { name: true } } }, orderBy: { department: { name: "asc" } } },
     },
   });
 }
@@ -312,6 +471,13 @@ export async function createUser(actor: ScorecardActor, input: UserInput) {
   assertPassword(password);
   await getActiveDepartment(input.departmentId);
   const passwordHash = await bcrypt.hash(password, 12);
+  const homeGrant = defaultHomeGrant(input.departmentId);
+  if (!actor.canAdministerAllDepartments) {
+    const scope = await resolveDepartmentScope(actor);
+    homeGrant.canView = scope.viewableDepartmentIds.includes(input.departmentId);
+    homeGrant.canCreate = scope.creatableDepartmentIds.includes(input.departmentId);
+    homeGrant.canEdit = scope.writableDepartmentIds.includes(input.departmentId);
+  }
 
   return prisma.user.create({
     data: {
@@ -320,8 +486,33 @@ export async function createUser(actor: ScorecardActor, input: UserInput) {
       role: input.role,
       departmentId: input.departmentId,
       isActive: input.isActive,
+      departmentAccess: { create: homeGrant },
     },
     select: { id: true },
+  });
+}
+
+/** Only global account administrators may assign data rights; grants never propagate. */
+export async function setUserDepartmentAccess(actor: ScorecardActor, userId: string, grants: DepartmentAccessGrant[]) {
+  assertGlobalAdministration(actor);
+  if (!Array.isArray(grants) || grants.length > 1000) throw new ScorecardServiceError("Invalid department access settings.", "VALIDATION_ERROR");
+  const departmentIds = new Set<string>();
+  for (const grant of grants) {
+    if (!grant.departmentId || departmentIds.has(grant.departmentId) || DEPARTMENT_PERMISSIONS.some((key) => typeof grant[key] !== "boolean")) throw new ScorecardServiceError("Invalid or duplicate department grant.", "VALIDATION_ERROR");
+    if (!grant.canView && DEPARTMENT_PERMISSIONS.some((key) => key !== "canView" && grant[key])) throw new ScorecardServiceError("View access is required for create, edit, delete and review rights.", "VALIDATION_ERROR");
+    departmentIds.add(grant.departmentId);
+  }
+  const departments = await prisma.department.count({ where: { id: { in: [...departmentIds] } } });
+  if (departments !== departmentIds.size) throw new ScorecardServiceError("One or more departments no longer exist.", "VALIDATION_ERROR");
+  return prisma.$transaction(async (tx) => {
+    const user = await tx.user.findUnique({ where: { id: userId }, select: { id: true, departmentAccess: true } });
+    if (!user) throw new ScorecardServiceError("User not found.", "NOT_FOUND");
+    await tx.user.update({ where: { id: userId }, data: { updatedAt: new Date() } });
+    await tx.userDepartmentAccess.deleteMany({ where: { userId } });
+    const enabled = grants.filter((grant) => grant.canView).map(({ departmentId, canView, canCreate, canEdit, canDelete, canReview }) => ({ departmentId, canView, canCreate, canEdit, canDelete, canReview }));
+    if (enabled.length) await tx.userDepartmentAccess.createMany({ data: enabled.map((grant) => ({ ...grant, userId })) });
+    await tx.auditLog.create({ data: { actorId: actor.userId, action: "DEPARTMENT_ACCESS_UPDATED", entityType: "User", entityId: userId, details: { before: user.departmentAccess.map(({ departmentId, canView, canCreate, canEdit, canDelete, canReview }) => ({ departmentId, canView, canCreate, canEdit, canDelete, canReview })), after: enabled } } });
+    return { id: userId };
   });
 }
 

@@ -4,11 +4,13 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   BarChart3,
+  Bell,
   Building2,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
   FileBarChart2,
+  FileSpreadsheet,
   Gauge,
   HelpCircle,
   LockKeyhole,
@@ -42,6 +44,8 @@ const iconMap = {
   report: FileBarChart2,
   department: Building2,
   users: UsersRound,
+  excel: FileSpreadsheet,
+  bell: Bell,
 } as const;
 
 function isActivePath(pathname: string, href: string): boolean {

@@ -3,6 +3,7 @@ import "server-only";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { UserRole } from "@/generated/prisma/client";
+import { isAdministrationDepartmentName } from "@/lib/administration";
 
 export type CurrentUser = {
   id: string;
@@ -61,12 +62,19 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
   };
 }
 
+/**
+ * The company-wide administrator exception.
+ *
+ * Only an ADMIN assigned to the department named "Administration" may act
+ * across the whole company. An administrator of any other department stays
+ * scoped to that department.
+ */
 export function canAdministerAllDepartments(
   user: Pick<CurrentUser, "role" | "departmentName">,
 ): boolean {
   return (
     user.role === UserRole.ADMIN &&
-    user.departmentName.trim().toLocaleLowerCase() === "administration"
+    isAdministrationDepartmentName(user.departmentName)
   );
 }
 
@@ -101,7 +109,8 @@ export async function requireDepartmentAccess(
 ): Promise<CurrentUser> {
   const user = await requireUser();
 
-  if (user.role !== UserRole.ADMIN && user.departmentId !== departmentId) {
+  const grant = await prisma.userDepartmentAccess.findUnique({ where: { userId_departmentId: { userId: user.id, departmentId } } });
+  if (!grant?.canView) {
     throw new AuthorizationError(
       "FORBIDDEN",
       "You do not have access to this department.",

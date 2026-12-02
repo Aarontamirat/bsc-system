@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import { useState } from "react";
+
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -15,70 +16,75 @@ import {
   Loader2,
   Printer,
 } from "lucide-react";
+import {
+  REPORT_COLUMNS,
+  reportColumnLabel,
+  type ReportColumnKey,
+} from "@/lib/report-columns";
+import {
+  escapeCsvField,
+  formatReportNumber,
+  reportCellRaw,
+  reportCellText,
+  reportMonthlyCellRaw,
+  reportMonthlyCellText,
+  reportStatusStyle,
+} from "@/lib/report-cells";
+import { reviewStatusLabel } from "@/lib/review";
+import type {
+  ConsolidatedReportDto,
+  ReportDepartmentGroup,
+  ReportRow,
+} from "@/lib/report-types";
 
-export type ExportMonth = {
-  index: number;
-  shortName: string;
-  longName: string;
-};
-
-export type ExportReportRow = {
-  perspective: string;
-  objective: string;
-  activity: string;
-  /** Activity/KPI weight as a percentage of the scorecard. */
-  weight: number;
-  unit: string;
-  baseline: number;
-  responsibleUnits: string[];
-  plans: number[];
-  actuals: number[];
-  plan: number;
-  actual: number;
-  achievement: number | null;
-  score: number;
-  status: "GREEN" | "YELLOW" | "RED" | "NO_PLAN";
-};
-
-export type ExportGroupedPerspective = {
-  name: string;
-  weight: number;
-  objectives: {
-    name: string;
-    rows: ExportReportRow[];
-  }[];
-};
-
-type ReportExportButtonsProps = {
-  scorecardLabel: string;
-  periodLabel: string;
-  overallScore: number | null;
-  months: ExportMonth[];
-  groupedPerspectives: ExportGroupedPerspective[];
+type Props = {
+  report: ConsolidatedReportDto;
+  multiDepartment: boolean;
 };
 
 const PDF_MARGIN = 10;
 const PDF_FOOTER_HEIGHT = 10;
 
-export function ReportExportButtons({
-  scorecardLabel,
-  periodLabel,
-  overallScore,
-  months,
-  groupedPerspectives,
-}: ReportExportButtonsProps) {
+/** Width in millimetres for each report column, before scaling to the page. */
+const COLUMN_WIDTHS: Record<ReportColumnKey, number> = {
+  period: 20,
+  department: 30,
+  perspective: 30,
+  objective: 34,
+  activity: 48,
+  unit: 14,
+  direction: 22,
+  targetMetricMode: 28,
+  weight: 14,
+  baseline: 16,
+  plan: 16,
+  actual: 16,
+  achievement: 20,
+  weightedScore: 18,
+  status: 18,
+  responsibleUnits: 36,
+};
+
+export function ReportExportButtons({ report, multiDepartment }: Props) {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingCsv, setIsExportingCsv] = useState(false);
 
-  const formatNum = (value: number | null | undefined) => {
-    if (value === null || value === undefined || Number.isNaN(value)) {
-      return "N/A";
-    }
+  const {
+    columns,
+    months,
+    showMonthlyBreakdown,
+    periodIdentifier,
+    options,
+  } = report;
 
-    return new Intl.NumberFormat("en-US", {
-      maximumFractionDigits: 2,
-    }).format(value);
-  };
+  const groupRows = (group: ReportDepartmentGroup) =>
+    group.perspectiveGroups.flatMap((perspective) =>
+      perspective.objectives.flatMap((objective) =>
+        objective.rows.map((row) => ({ perspective, objective, row })),
+      ),
+    );
+
+  const allRows = () => report.groups.flatMap((group) => groupRows(group));
 
   const formatDateTime = (date = new Date()) =>
     new Intl.DateTimeFormat("en-US", {
@@ -100,53 +106,27 @@ export function ReportExportButtons({
    * RFC 4180-compatible CSV escaping plus protection against CSV formula
    * injection when the exported file is opened in spreadsheet software.
    */
-  const escapeCsv = (value: string | number | null | undefined) => {
-    if (value === null || value === undefined) return '""';
+  /**
+   * RFC 4180-compatible CSV escaping plus protection against CSV formula
+   * injection when the exported file is opened in spreadsheet software.
+   */
+  const escapeCsv = escapeCsvField;
 
-    let stringValue = String(value);
+  const cellValue = (row: ReportRow, column: ReportColumnKey) =>
+    reportCellRaw(row, column, periodIdentifier);
 
-    if (/^[=+\-@]/.test(stringValue)) {
-      stringValue = `'${stringValue}`;
-    }
+  const displayCell = (row: ReportRow, column: ReportColumnKey) =>
+    reportCellText(row, column, periodIdentifier);
 
-    return `"${stringValue.replace(/"/g, '""')}"`;
-  };
+  const getStatusStyle = reportStatusStyle;
 
-  const getAllRows = () =>
-    groupedPerspectives.flatMap((perspective) =>
-      perspective.objectives.flatMap((objective) =>
-        objective.rows.map((row) => ({
-          perspective,
-          objective,
-          row,
-        })),
-      ),
-    );
+  const reportTitle = multiDepartment
+    ? "CONSOLIDATED DEPARTMENT PERFORMANCE REPORT"
+    : "SCORECARD PERFORMANCE REPORT";
 
-  const getStatusStyle = (status: ExportReportRow["status"]) => {
-    switch (status) {
-      case "GREEN":
-        return {
-          fillColor: [220, 252, 231],
-          textColor: [22, 101, 52],
-        };
-      case "YELLOW":
-        return {
-          fillColor: [254, 249, 195],
-          textColor: [133, 77, 14],
-        };
-      case "RED":
-        return {
-          fillColor: [254, 226, 226],
-          textColor: [153, 27, 27],
-        };
-      default:
-        return {
-          fillColor: [241, 245, 249],
-          textColor: [71, 85, 105],
-        };
-    }
-  };
+  const scorecardLabel = multiDepartment
+    ? `${report.groups.length} departments`
+    : (report.groups[0]?.scorecardLabel ?? "No scorecard");
 
   // ---------------------------------------------------------------------------
   // CSV EXPORT
@@ -158,90 +138,104 @@ export function ReportExportButtons({
       const generatedAt = new Date();
       const csvLines: string[] = [];
 
-      // Report metadata.
-      csvLines.push(
-        ["SCORECARD PERFORMANCE REPORT", "", "", "", "", "", "", ""].join(","),
-      );
+      csvLines.push([reportTitle].map(escapeCsv).join(","));
       csvLines.push(["Scorecard", scorecardLabel].map(escapeCsv).join(","));
-      csvLines.push(["Period", periodLabel].map(escapeCsv).join(","));
       csvLines.push(
-        ["Overall Score", formatNum(overallScore)].map(escapeCsv).join(","),
+        ["Reporting Period", report.range.label].map(escapeCsv).join(","),
+      );
+      csvLines.push(
+        ["Period Identifier", periodIdentifier].map(escapeCsv).join(","),
+      );
+      csvLines.push(
+        ["Overall Score", formatReportNumber(report.overallScore)]
+          .map(escapeCsv)
+          .join(","),
+      );
+      csvLines.push(
+        ["Detail Level", options.level].map(escapeCsv).join(","),
+      );
+      // The workflow state travels with the file: an exported draft, a pending
+      // submission and an approved plan must never look alike once the file has
+      // left the application.
+      report.groups.forEach((group) => {
+        csvLines.push(
+          [
+            "Review Status",
+            `${group.scorecardLabel}: structure ${reviewStatusLabel(
+              group.status,
+            )}, plans ${reviewStatusLabel(group.planStatus)}${
+              group.validated ? "" : ", not validated"
+            }`,
+          ]
+            .map(escapeCsv)
+            .join(","),
+        );
+      });
+      csvLines.push(
+        [
+          "Filters Applied",
+          report.optionNotices.length > 0
+            ? report.optionNotices.join(" ")
+            : "None",
+        ]
+          .map(escapeCsv)
+          .join(","),
+      );
+      csvLines.push(
+        [
+          "Rows Shown",
+          `${report.visibleRowCount} of ${report.totalCounts.activities} activities, ${report.totalCounts.objectives} objectives, ${report.totalCounts.perspectives} perspectives`,
+        ]
+          .map(escapeCsv)
+          .join(","),
       );
       csvLines.push(
         ["Generated On", formatDateTime(generatedAt)].map(escapeCsv).join(","),
       );
       csvLines.push("");
 
-      const headers = [
-        "Perspective",
-        "Perspective Weight %",
-        "Objective",
-        "Activity Name",
-        "Activity Weight %",
-        "Unit of Measure",
-        "Baseline",
-      ];
+      const headers = columns.map((column) => reportColumnLabel(column));
 
-      months.forEach((month) => {
-        headers.push(`${month.longName} Plan`, `${month.longName} Actual`);
-      });
-
-      headers.push(
-        "Total Plan",
-        "Total Actual",
-        "Achievement %",
-        "Weighted Score",
-        "Status",
-        "Responsible Units",
-      );
+      if (showMonthlyBreakdown) {
+        months.forEach((month) => {
+          headers.push(`${month.identifier} Plan`, `${month.identifier} Actual`);
+        });
+      }
 
       csvLines.push(headers.map(escapeCsv).join(","));
 
-      getAllRows().forEach(({ perspective, objective, row }) => {
-        const rowData: (string | number | null)[] = [
-          perspective.name,
-          perspective.weight,
-          objective.name,
-          row.activity,
-          row.weight,
-          row.unit,
-          row.baseline,
-        ];
-
-        months.forEach((month) => {
-          rowData.push(
-            row.plans[month.index] ?? 0,
-            row.actuals[month.index] ?? 0,
-          );
-        });
-
-        rowData.push(
-          row.plan,
-          row.actual,
-          row.achievement !== null ? row.achievement : null,
-          row.score,
-          row.status,
-          row.responsibleUnits.join("; "),
+      allRows().forEach(({ row }) => {
+        const rowData: (string | number | null)[] = columns.map((column) =>
+          cellValue(row, column),
         );
+
+        if (showMonthlyBreakdown) {
+          months.forEach((month) => {
+            // An unplanned month is left blank rather than written as a zero,
+            // because a zero plan and no plan are different things.
+            rowData.push(reportMonthlyCellRaw(row, month.index, "plan"));
+
+            // A month with no stored actual is left blank rather than written
+            // as a zero, which would be indistinguishable from a saved zero.
+            rowData.push(reportMonthlyCellRaw(row, month.index, "actual"));
+          });
+        }
 
         csvLines.push(rowData.map(escapeCsv).join(","));
       });
 
       // CRLF is intentional: it is the most interoperable line ending for
       // spreadsheet applications on Windows and enterprise environments.
-      const csv = "\uFEFF" + csvLines.join("\r\n") + "\r\n";
-      const blob = new Blob([csv], {
-        type: "text/csv;charset=utf-8;",
-      });
+      const csv = "﻿" + csvLines.join("\r\n") + "\r\n";
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
 
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
-      const filename = `Scorecard_Report_${sanitizeFilename(
-        scorecardLabel,
-      )}_${new Date().toISOString().slice(0, 10)}.csv`;
 
       link.href = url;
-      link.download = filename;
+      link.download = `Scorecard_Report_${sanitizeFilename(
+        scorecardLabel,
+      )}_${periodIdentifier}_${new Date().toISOString().slice(0, 10)}.csv`;
       link.style.display = "none";
 
       document.body.appendChild(link);
@@ -267,12 +261,14 @@ export function ReportExportButtons({
         import("jspdf-autotable"),
       ]);
 
-      const monthCount = months.length;
+      const monthColumnCount = showMonthlyBreakdown ? months.length * 2 : 0;
+      const totalColumns = columns.length + monthColumnCount;
 
-      // A4 is comfortable for short monthly ranges. A3 is deliberately used
-      // for larger ranges so monthly columns remain readable instead of being
-      // squeezed into an unusable A4 table.
-      const pdfFormat = monthCount > 6 ? "a3" : "a4";
+      // A4 landscape is comfortable for the column sets people actually print.
+      // A3 landscape is used only when the table would otherwise be squeezed
+      // into unreadable columns, so a wide report stays legible instead of
+      // silently shrinking below the readable limit.
+      const pdfFormat = totalColumns > 12 ? "a3" : "a4";
 
       const doc = new jsPDF({
         orientation: "landscape",
@@ -287,28 +283,19 @@ export function ReportExportButtons({
 
       const generatedAt = new Date();
 
-      // -----------------------------------------------------------------------
-      // PDF palette
-      // -----------------------------------------------------------------------
       const navy: [number, number, number] = [15, 23, 42];
       const slate800: [number, number, number] = [30, 41, 59];
       const slate700: [number, number, number] = [51, 65, 85];
-      // const slate600: [number, number, number] = [71, 85, 105];
       const slate500: [number, number, number] = [100, 116, 139];
       const slate200: [number, number, number] = [226, 232, 240];
       const slate100: [number, number, number] = [241, 245, 249];
       const slate50: [number, number, number] = [248, 250, 252];
       const white: [number, number, number] = [255, 255, 255];
 
-      // -----------------------------------------------------------------------
-      // Header/footer helpers
-      // -----------------------------------------------------------------------
       const drawPageChrome = (pageNumber: number, totalPages: number) => {
-        // Thin top accent line.
         doc.setFillColor(...navy);
         doc.rect(0, 0, pageWidth, 2.5, "F");
 
-        // Footer separator.
         doc.setDrawColor(...slate200);
         doc.setLineWidth(0.25);
         doc.line(
@@ -336,12 +323,26 @@ export function ReportExportButtons({
         );
       };
 
+      // A printed report has to state how it was narrowed, otherwise a reader
+      // cannot tell a short scorecard from a filtered one.
+      const noticeLine =
+        report.optionNotices.length > 0
+          ? `Options in force:  ${report.optionNotices.join("  •  ")}`
+          : null;
+
+      const noticeLines = noticeLine
+        ? (doc.splitTextToSize(noticeLine, contentWidth) as string[]).slice(0, 2)
+        : [];
+
+      // The table starts below the header card, plus any notice line, so a
+      // repeated header on a later page never overlaps the rows.
+      const tableStartY = 42 + noticeLines.length * 3.4;
+
       const drawHeader = () => {
-        // Corporate title.
         doc.setTextColor(...navy);
         doc.setFont("helvetica", "bold");
-        doc.setFontSize(15);
-        doc.text("SCORECARD PERFORMANCE REPORT", PDF_MARGIN, 13);
+        doc.setFontSize(14);
+        doc.text(reportTitle, PDF_MARGIN, 13);
 
         doc.setFont("helvetica", "normal");
         doc.setFontSize(7.5);
@@ -353,7 +354,6 @@ export function ReportExportButtons({
           { align: "right" },
         );
 
-        // Metadata card.
         const cardY = 18;
         const cardH = 19;
 
@@ -362,15 +362,12 @@ export function ReportExportButtons({
         doc.roundedRect(PDF_MARGIN, cardY, contentWidth, cardH, 2, 2, "FD");
 
         const cardColumns = [
-          { label: "Scorecard", value: scorecardLabel },
-          { label: "Reporting Period", value: periodLabel },
+          { label: "Scope", value: scorecardLabel },
+          { label: "Reporting Period", value: report.range.label },
+          { label: "Period ID", value: periodIdentifier },
           {
             label: "Overall Score",
-            value: formatNum(overallScore),
-          },
-          {
-            label: "Detail",
-            value: `${getAllRows().length} activities • ${monthCount} months`,
+            value: report.overallScore === null ? "—" : formatReportNumber(report.overallScore),
           },
         ];
 
@@ -385,55 +382,56 @@ export function ReportExportButtons({
           doc.text(item.label.toUpperCase(), x, cardY + 6.5);
 
           doc.setFont("helvetica", "bold");
-          doc.setFontSize(index === 0 ? 8 : 8.5);
+          doc.setFontSize(8.5);
           doc.setTextColor(...navy);
 
-          const maxTextWidth = cardColumnWidth - 10;
-          const lines = doc.splitTextToSize(item.value || "—", maxTextWidth);
+          const lines = doc.splitTextToSize(
+            item.value || "—",
+            cardColumnWidth - 10,
+          );
           doc.text(lines.slice(0, 2), x, cardY + 12.5);
         });
-      };
 
-      // -----------------------------------------------------------------------
-      // Main table
-      // -----------------------------------------------------------------------
-      // Activity Weight is deliberately shown immediately beside the activity
-      // so the exported score can always be interpreted against its assigned
-      // weight.
-      const totalColumns = 9 + monthCount * 2;
+        if (noticeLines.length > 0) {
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(6.4);
+          doc.setTextColor(...slate500);
+          doc.text(noticeLines, PDF_MARGIN, cardY + cardH + 3.8);
+        }
+      };
 
       const tableHead = [
         [
-          "Objective / Activity",
-          "Weight %",
-          "Unit",
-          "Baseline",
-          ...months.flatMap((month) => [
-            `${month.shortName}\nPlan`,
-            `${month.shortName}\nActual`,
-          ]),
-          "Total\nPlan",
-          "Total\nActual",
-          "Achievement",
-          "Score",
-          "Status",
+          ...columns.map((column) => reportColumnLabel(column)),
+          ...(showMonthlyBreakdown
+            ? months.flatMap((month) => [
+                `${month.shortName}\nPlan`,
+                `${month.shortName}\nActual`,
+              ])
+            : []),
         ],
       ];
 
-      const tableBody: any[] = [];
+      const tableBody: unknown[] = [];
 
-      groupedPerspectives.forEach((perspective) => {
+      report.groups.forEach((group) => {
         tableBody.push([
           {
-            content: `PERSPECTIVE  •  ${perspective.name.toUpperCase()}  •  WEIGHT ${formatNum(
-              perspective.weight,
-            )}%`,
+            content: `${group.scorecardLabel}${
+              group.score === null
+                ? "  •  no consolidated score"
+                : `  •  score ${formatReportNumber(group.score)}`
+            }  •  STRUCTURE ${reviewStatusLabel(
+              group.status,
+            ).toUpperCase()}  •  PLANS ${reviewStatusLabel(
+              group.planStatus,
+            ).toUpperCase()}${group.validated ? "" : "  •  NOT VALIDATED"}`,
             colSpan: totalColumns,
             styles: {
               fillColor: slate800,
               textColor: white,
               fontStyle: "bold",
-              fontSize: monthCount > 6 ? 7 : 7.5,
+              fontSize: 7.5,
               cellPadding: { top: 2, right: 3, bottom: 2, left: 3 },
               halign: "left",
               valign: "middle",
@@ -441,232 +439,192 @@ export function ReportExportButtons({
           },
         ]);
 
-        perspective.objectives.forEach((objective) => {
-          tableBody.push([
-            {
-              content: `OBJECTIVE  •  ${objective.name}`,
-              colSpan: totalColumns,
-              styles: {
-                fillColor: slate100,
-                textColor: slate700,
-                fontStyle: "bold",
-                fontSize: monthCount > 6 ? 6.5 : 7,
-                cellPadding: { top: 1.8, right: 3, bottom: 1.8, left: 3 },
-                halign: "left",
-                valign: "middle",
-              },
-            },
-          ]);
-
-          objective.rows.forEach((row) => {
-            const monthlyValues = months.flatMap((month) => [
-              formatNum(row.plans[month.index] ?? 0),
-              formatNum(row.actuals[month.index] ?? 0),
-            ]);
-
+        group.perspectiveGroups.forEach((perspective) => {
+          if (options.showSections) {
             tableBody.push([
-              row.activity,
-              `${formatNum(row.weight)}%`,
-              row.unit || "—",
-              formatNum(row.baseline),
-              ...monthlyValues,
-              formatNum(row.plan),
-              formatNum(row.actual),
-              row.achievement !== null ? `${formatNum(row.achievement)}%` : "—",
-              formatNum(row.score),
-              row.status.replace("_", " "),
+              {
+                content: `PERSPECTIVE  •  ${perspective.name.toUpperCase()}  •  WEIGHT ${formatReportNumber(
+                  perspective.weight,
+                )}%${
+                  perspective.achievementPercent === null
+                    ? ""
+                    : `  •  ACHIEVEMENT ${formatReportNumber(
+                        perspective.achievementPercent,
+                      )}%`
+                }`,
+                colSpan: totalColumns,
+                styles: {
+                  fillColor: slate100,
+                  textColor: slate700,
+                  fontStyle: "bold",
+                  fontSize: 7,
+                  cellPadding: { top: 1.8, right: 3, bottom: 1.8, left: 3 },
+                  halign: "left",
+                  valign: "middle",
+                },
+              },
             ]);
+          }
+
+          perspective.objectives.forEach((objective) => {
+            if (options.showSections) {
+              tableBody.push([
+                {
+                  content: `OBJECTIVE  •  ${objective.name}  •  WEIGHT ${formatReportNumber(
+                    objective.weight,
+                  )}%`,
+                  colSpan: totalColumns,
+                  styles: {
+                    fillColor: slate50,
+                    textColor: slate500,
+                    fontStyle: "italic",
+                    fontSize: 6.8,
+                    cellPadding: { top: 1.5, right: 3, bottom: 1.5, left: 8 },
+                    halign: "left",
+                    valign: "middle",
+                  },
+                },
+              ]);
+            }
+
+            objective.rows.forEach((row) => {
+              const cells: string[] = columns.map((column) =>
+                displayCell(row, column),
+              );
+
+              if (showMonthlyBreakdown) {
+                months.forEach((month) => {
+                  // An unplanned month is blank, not a zero plan — the two mean
+                  // different things and only one of them scores.
+                  cells.push(
+                    reportMonthlyCellText(row, month.index, "plan"),
+                    reportMonthlyCellText(row, month.index, "actual"),
+                  );
+                });
+              }
+
+              tableBody.push(cells);
+            });
           });
         });
       });
 
-      // Carefully sized columns. For 12 months this keeps the complete table
-      // inside A3 landscape rather than allowing autoTable to clip the right
-      // side or force unpredictable widths.
-      const activityWidth = monthCount > 6 ? 52 : 43;
-      const weightWidth = monthCount > 6 ? 15 : 16;
-      const unitWidth = monthCount > 6 ? 15 : 16;
-      const baselineWidth = monthCount > 6 ? 16 : 17;
-      const monthWidth = monthCount > 6 ? 10.5 : 13;
-      const totalWidth = monthCount > 6 ? 16 : 18;
-      const achievementWidth = monthCount > 6 ? 18 : 19;
-      const scoreWidth = monthCount > 6 ? 16 : 18;
-      const statusWidth = monthCount > 6 ? 20 : 22;
+      const monthWidth = totalColumns > 12 ? 10 : 12;
 
       const fixedWidth =
-        activityWidth +
-        weightWidth +
-        unitWidth +
-        baselineWidth +
-        monthCount * 2 * monthWidth +
-        totalWidth * 2 +
-        achievementWidth +
-        scoreWidth +
-        statusWidth;
+        columns.reduce((total, column) => total + COLUMN_WIDTHS[column], 0) +
+        monthColumnCount * monthWidth;
 
-      // Keep the table inside the page even if a future month count changes.
-      const widthScale =
-        fixedWidth > contentWidth ? contentWidth / fixedWidth : 1;
+      const widthScale = fixedWidth > contentWidth ? contentWidth / fixedWidth : 1;
 
       const scaled = (width: number) => Number((width * widthScale).toFixed(2));
 
+      const columnStyles: Record<number, Record<string, unknown>> = {};
+
+      columns.forEach((column, index) => {
+        const definition = REPORT_COLUMNS[column];
+
+        columnStyles[index] = {
+          cellWidth: scaled(COLUMN_WIDTHS[column]),
+          halign:
+            definition.align === "right"
+              ? "right"
+              : definition.align === "center"
+                ? "center"
+                : "left",
+          fontStyle:
+            column === "weightedScore" || column === "plan" || column === "actual"
+              ? "bold"
+              : "normal",
+        };
+      });
+
+      for (let offset = 0; offset < monthColumnCount; offset += 1) {
+        columnStyles[columns.length + offset] = {
+          cellWidth: scaled(monthWidth),
+          halign: "right",
+        };
+      }
+
+      const statusColumnIndex = columns.indexOf("status");
+
       autoTable(doc, {
-        startY: 42,
+        startY: tableStartY,
         margin: {
-          top: 42,
+          top: tableStartY,
           right: PDF_MARGIN,
           bottom: PDF_FOOTER_HEIGHT + 2,
           left: PDF_MARGIN,
         },
         head: tableHead,
-        body: tableBody,
+        body: tableBody as never,
         theme: "grid",
         tableWidth: "wrap",
         styles: {
           font: "helvetica",
-          fontSize: monthCount > 6 ? 6.2 : 6.8,
-          cellPadding:
-            monthCount > 6
-              ? { top: 1.25, right: 1.25, bottom: 1.25, left: 1.25 }
-              : { top: 1.5, right: 1.5, bottom: 1.5, left: 1.5 },
+          fontSize: totalColumns > 12 ? 6.2 : 6.8,
+          cellPadding: { top: 1.4, right: 1.4, bottom: 1.4, left: 1.4 },
           lineColor: slate200,
           lineWidth: 0.25,
           textColor: slate700,
           valign: "middle",
           overflow: "linebreak",
-          cellWidth: "wrap",
         },
         headStyles: {
           fillColor: navy,
           textColor: white,
           fontStyle: "bold",
-          fontSize: monthCount > 6 ? 6.2 : 6.8,
+          fontSize: totalColumns > 12 ? 6.2 : 6.8,
           halign: "center",
           valign: "middle",
-          cellPadding:
-            monthCount > 6
-              ? { top: 2, right: 1, bottom: 2, left: 1 }
-              : { top: 2, right: 1.5, bottom: 2, left: 1.5 },
+          cellPadding: { top: 2, right: 1, bottom: 2, left: 1 },
         },
-        alternateRowStyles: {
-          fillColor: [252, 253, 255],
-        },
-        columnStyles: {
-          0: {
-            cellWidth: scaled(activityWidth),
-            halign: "left",
-            fontStyle: "normal",
-          },
-          1: {
-            cellWidth: scaled(weightWidth),
-            halign: "right",
-            fontStyle: "bold",
-          },
-          2: {
-            cellWidth: scaled(unitWidth),
-            halign: "center",
-          },
-          3: {
-            cellWidth: scaled(baselineWidth),
-            halign: "right",
-          },
-          ...Object.fromEntries(
-            Array.from({ length: monthCount * 2 }, (_, i) => [
-              i + 4,
-              {
-                cellWidth: scaled(monthWidth),
-                halign: "right",
-              },
-            ]),
-          ),
-          [4 + monthCount * 2]: {
-            cellWidth: scaled(totalWidth),
-            halign: "right",
-            fontStyle: "bold",
-          },
-          [5 + monthCount * 2]: {
-            cellWidth: scaled(totalWidth),
-            halign: "right",
-            fontStyle: "bold",
-          },
-          [6 + monthCount * 2]: {
-            cellWidth: scaled(achievementWidth),
-            halign: "right",
-            fontStyle: "bold",
-          },
-          [7 + monthCount * 2]: {
-            cellWidth: scaled(scoreWidth),
-            halign: "right",
-          },
-          [8 + monthCount * 2]: {
-            cellWidth: scaled(statusWidth),
-            halign: "center",
-            fontStyle: "bold",
-          },
-        },
-        didParseCell: (data: any) => {
-          // Style actual data status cells without relying on fixed RGB
-          // values in the row data itself.
+        alternateRowStyles: { fillColor: [252, 253, 255] },
+        columnStyles,
+        didParseCell: (data) => {
           if (
             data.section === "body" &&
-            data.column.index === 8 + monthCount * 2 &&
+            statusColumnIndex >= 0 &&
+            data.column.index === statusColumnIndex &&
             typeof data.cell.raw === "string"
           ) {
-            const status = data.cell.raw.replace(" ", "_") as
-              | ExportReportRow["status"]
-              | string;
+            const style = getStatusStyle(data.cell.raw);
 
-            const statusStyle =
-              status === "GREEN" ||
-              status === "YELLOW" ||
-              status === "RED" ||
-              status === "NO_PLAN"
-                ? getStatusStyle(status)
-                : null;
-
-            if (statusStyle) {
-              data.cell.styles.fillColor = statusStyle.fillColor;
-              data.cell.styles.textColor = statusStyle.textColor;
-            }
-          }
-
-          // Keep numeric columns consistently aligned.
-          if (
-            data.section === "body" &&
-            data.row.index >= 0 &&
-            data.column.index >= 2 &&
-            data.column.index !== 8 + monthCount * 2
-          ) {
-            data.cell.styles.halign = "right";
+            data.cell.styles.fillColor = style.fillColor;
+            data.cell.styles.textColor = style.textColor;
+            data.cell.styles.halign = "center";
           }
         },
-        didDrawPage: (data: any) => {
+        didDrawPage: () => {
           drawHeader();
           drawPageChrome(
-            data.pageNumber,
-            (doc as any).internal.getNumberOfPages(),
+            1,
+            (doc as unknown as { internal: { getNumberOfPages(): number } })
+              .internal.getNumberOfPages(),
           );
         },
       });
 
       // A second pass makes the "Page X of Y" footer correct on every page
-      // after autoTable has finished generating all pages.
-      const totalPages = (doc as any).internal.getNumberOfPages();
+      // after autoTable has finished generating them all.
+      const totalPages = (
+        doc as unknown as { internal: { getNumberOfPages(): number } }
+      ).internal.getNumberOfPages();
 
       for (let page = 1; page <= totalPages; page += 1) {
         doc.setPage(page);
         drawPageChrome(page, totalPages);
       }
 
-      const filename = `Scorecard_Report_${sanitizeFilename(
-        scorecardLabel,
-      )}_${new Date().toISOString().slice(0, 10)}.pdf`;
-
-      doc.save(filename);
+      doc.save(
+        `Scorecard_Report_${sanitizeFilename(scorecardLabel)}_${periodIdentifier}_${new Date()
+          .toISOString()
+          .slice(0, 10)}.pdf`,
+      );
     } catch (error) {
       console.error("PDF export failed:", error);
 
-      // Preserve the existing print fallback if PDF dependencies are
+      // Preserve the existing print fallback if the PDF dependencies are
       // unavailable at runtime.
       window.print();
     } finally {
@@ -681,7 +639,7 @@ export function ReportExportButtons({
           render={
             <Button
               variant="outline"
-              disabled={isExportingPdf || isExportingCsv}
+              disabled={isExportingPdf || isExportingCsv || report.groups.length === 0}
               className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 shadow-xs hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">
               {isExportingPdf || isExportingCsv ? (
                 <Loader2 className="h-4 w-4 animate-spin text-slate-500" />
@@ -693,13 +651,13 @@ export function ReportExportButtons({
                   ? "Preparing PDF…"
                   : isExportingCsv
                     ? "Preparing CSV…"
-                    : "Export Data"}
+                    : "Export data"}
               </span>
             </Button>
           }
         />
 
-        <DropdownMenuContent align="end" className="w-52">
+        <DropdownMenuContent align="end" className="w-56">
           <DropdownMenuItem
             onClick={handleExportCSV}
             disabled={isExportingCsv || isExportingPdf}
@@ -721,7 +679,7 @@ export function ReportExportButtons({
             disabled={isExportingPdf || isExportingCsv}
             className="cursor-pointer border-t border-slate-100 dark:border-slate-800">
             <Printer className="mr-2 h-4 w-4 text-slate-500" />
-            <span>Print View</span>
+            <span>Print view</span>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

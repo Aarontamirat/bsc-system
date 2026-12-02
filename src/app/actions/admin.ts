@@ -13,9 +13,11 @@ import {
   deleteDepartment,
   updateDepartment,
   updateUser,
+  setUserDepartmentAccess,
 } from "@/lib/services/admin.service";
 import { ScorecardServiceError } from "@/lib/services/scorecard.service";
 import { UserRole } from "@/generated/prisma/client";
+import type { DepartmentAccessGrant } from "@/lib/department-permissions";
 
 function value(formData: FormData, key: string): string {
   const raw = formData.get(key);
@@ -73,6 +75,7 @@ export async function createDepartmentAction(formData: FormData) {
     await createDepartment(actor, {
       name: value(formData, "name"),
       description: value(formData, "description"),
+      parentId: formData.has("parentId") ? value(formData, "parentId") : null,
     });
     revalidatePath("/admin/departments");
   } catch (error) {
@@ -88,6 +91,11 @@ export async function updateDepartmentAction(formData: FormData) {
       name: value(formData, "name"),
       description: value(formData, "description"),
       isActive: boolValue(formData, "isActive"),
+      // Absent means "leave the hierarchy alone". The form only renders this
+      // control for actors allowed to reshape the organization.
+      ...(formData.has("parentId")
+        ? { parentId: value(formData, "parentId") }
+        : {}),
     });
     revalidatePath("/admin/departments");
   } catch (error) {
@@ -140,4 +148,15 @@ export async function updateUserAction(formData: FormData) {
     redirectWithMessage("/admin/users", errorMessage(error), false);
   }
   redirectWithMessage("/admin/users", "User updated.", true);
+}
+
+export async function setUserDepartmentAccessAction(userId: string, grants: DepartmentAccessGrant[]) {
+  try {
+    const actor = await getAdminActor();
+    await setUserDepartmentAccess(actor, userId, grants);
+    revalidatePath("/", "layout");
+    return { success: true, message: "Department access saved." };
+  } catch (error) {
+    return { success: false, message: error instanceof ScorecardServiceError ? error.message : "Could not save department access." };
+  }
 }

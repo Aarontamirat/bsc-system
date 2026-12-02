@@ -64,7 +64,7 @@ export default auth((request) => {
     return NextResponse.redirect(loginUrl);
   }
 
-  if (pathname.startsWith("/admin") && session.user.role !== "ADMIN") {
+  if (pathname.startsWith("/admin") && !pathname.startsWith("/admin/import") && pathname !== "/admin/users" && session.user.role !== "ADMIN") {
     if (isApiRequest(pathname)) {
       return NextResponse.json(
         {

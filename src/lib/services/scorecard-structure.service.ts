@@ -1,11 +1,34 @@
 import "server-only";
 
-import { prisma } from "@/lib/prisma";
+import { lockScorecard, scorecardDatabase, withScorecardWrite } from "./scorecard-write";
 import {
   ScorecardServiceError,
   type ScorecardActor,
-} from "./scorecard.service";
-import { UnitOfMeasure, UserRole } from "@/generated/prisma";
+} from "./scorecard-errors";
+import {
+  UnitOfMeasure,
+  type ReviewStatus,
+} from "@/generated/prisma";
+import {
+  assertCanEditScorecardStructure,
+  assertCanViewDepartment,
+  canEditScorecardStructure,
+  resolveDepartmentScope,
+  type DepartmentScope,
+} from "@/lib/department-scope";
+import {
+  DEFAULT_MEASUREMENT_DIRECTION,
+  MEASUREMENT_DIRECTIONS,
+  type MeasurementDirection,
+} from "@/lib/measurement";
+import { normalizeTargetMetricMode, type TargetMetricMode } from "@/lib/target-metric";
+import { storedBscValue } from "@/lib/bsc-input";
+import { sumDecimals, isDraftWeightTotalValid, type DecimalInput } from "@/lib/bsc-calculations";
+
+function storedStructureValue(value: DecimalInput, label: string) {
+  try { return storedBscValue(value, label).toString(); }
+  catch (error) { throw new ScorecardServiceError(error instanceof Error ? error.message : `Invalid ${label}.`, "VALIDATION_ERROR"); }
+}
 
 function normalizeName(value: string) {
   return value.trim().replace(/\s+/g, " ");
@@ -32,6 +55,7 @@ function assertValidName(value: string, field: string) {
 }
 
 function assertPositiveWeight(weight: number) {
+  storedStructureValue(weight, "Weight");
   if (!Number.isFinite(weight) || weight <= 0 || weight > 100) {
     throw new ScorecardServiceError(
       "Weight must be greater than 0 and no more than 100.",
@@ -40,8 +64,8 @@ function assertPositiveWeight(weight: number) {
   }
 }
 
-function assertWeightTotal(total: number) {
-  if (total > 100.000001) {
+function assertWeightTotal(total: DecimalInput) {
+  if (!isDraftWeightTotalValid(total)) {
     throw new ScorecardServiceError(
       "The total weight cannot exceed 100%.",
       "VALIDATION_ERROR",
@@ -49,25 +73,113 @@ function assertWeightTotal(total: number) {
   }
 }
 
-function assertAdmin(actor: ScorecardActor) {
-  if (actor.role !== UserRole.ADMIN) {
+/**
+ * Direction defaults to higher-is-better so every pre-existing activity keeps
+ * exactly the behaviour it had before direction existed. An unrecognised value
+ * is rejected rather than silently coerced, because guessing the direction
+ * would silently invert an indicator's score.
+ */
+function normalizeDirection(value: unknown): MeasurementDirection {
+  if (value === undefined || value === null || value === "") {
+    return DEFAULT_MEASUREMENT_DIRECTION;
+  }
+
+  if (
+    typeof value === "string" &&
+    (MEASUREMENT_DIRECTIONS as readonly string[]).includes(value)
+  ) {
+    return value as MeasurementDirection;
+  }
+
+  throw new ScorecardServiceError(
+    "Measurement direction must be either 'Higher is better' or 'Lower is better'.",
+    "VALIDATION_ERROR",
+  );
+}
+
+/**
+ * Department members may edit drafts or returned submissions. An edit clears
+ * weight verification. Submitted and approved structures require an explicit
+ * audited reopen by a global administrator before they can be changed.
+ */
+export function canEditStructureFor(
+  scope: DepartmentScope,
+  scorecard: {
+    departmentId: string;
+    validatedAt: Date | null;
+    status?: ReviewStatus;
+  },
+): boolean {
+  if (
+    scorecard.status === "SUBMITTED" ||
+    scorecard.status === "APPROVED"
+  ) {
+    return false;
+  }
+
+  return canEditScorecardStructure(scope, scorecard);
+}
+
+/**
+ * A structure that is awaiting review or has been approved is frozen. Even the
+ * company-wide administrator cannot edit it in place: the review must be
+ * explicitly reopened first, so the correction is recorded with the history
+ * rather than slipping into an approved record.
+ */
+function assertStructureUnlocked(scorecard: { status: ReviewStatus }): void {
+  if (scorecard.status === "SUBMITTED") {
     throw new ScorecardServiceError(
-      "Only administrators can modify scorecard structure.",
-      "FORBIDDEN",
+      "This structure is awaiting review and cannot be changed. Wait for the reviewer's decision.",
+      "CONFLICT",
     );
   }
+
+  if (scorecard.status === "APPROVED") {
+    throw new ScorecardServiceError(
+      "This structure has been approved and is locked. A company-wide administrator must reopen it before it can change.",
+      "CONFLICT",
+    );
+  }
+}
+
+async function getScorecardForWrite(actor: ScorecardActor, scorecardId: string) {
+  await lockScorecard(scorecardDatabase(), scorecardId);
+  const scorecard = await loadScorecardIdentity(scorecardId);
+  const scope = await resolveDepartmentScope(actor);
+
+  assertCanEditScorecardStructure(scope, scorecard);
+  assertStructureUnlocked(scorecard);
+
+  return { scorecard, scope };
 }
 
 /* ==========================================================================
    Serialization Helpers
    ========================================================================== */
 
+/**
+ * The minimal shape each serialization step needs from the tree it walks.
+ * Constraining the generics to these (instead of `any`) keeps every extra
+ * field on the caller's objects while still allowing the recursion.
+ */
+type ActivityNode = {
+  weight?: unknown;
+  annualTarget?: unknown;
+  baseline?: unknown;
+};
+
+type ObjectiveNode = {
+  weight?: unknown;
+  activities?: ActivityNode[];
+};
+
+type PerspectiveNode = {
+  weight?: unknown;
+  objectives?: ObjectiveNode[];
+};
+
 function serializeActivity<
-  T extends {
-    weight?: unknown;
-    annualTarget?: unknown;
-    baseline?: unknown;
-  },
+  T extends ActivityNode,
 >(activity: T) {
   return {
     ...activity,
@@ -75,19 +187,16 @@ function serializeActivity<
       ? { weight: Number(activity.weight) }
       : {}),
     ...(activity.annualTarget !== undefined
-      ? { annualTarget: Number(activity.annualTarget) }
+      ? { annualTarget: Number(activity.annualTarget), annualTargetExact: String(activity.annualTarget) }
       : {}),
     ...(activity.baseline !== undefined
-      ? { baseline: Number(activity.baseline) }
+      ? { baseline: Number(activity.baseline), baselineExact: String(activity.baseline) }
       : {}),
   };
 }
 
 function serializeObjective<
-  T extends {
-    weight?: unknown;
-    activities?: Array<any>;
-  },
+  T extends ObjectiveNode,
 >(objective: T) {
   return {
     ...objective,
@@ -101,10 +210,7 @@ function serializeObjective<
 }
 
 function serializePerspective<
-  T extends {
-    weight?: unknown;
-    objectives?: Array<any>;
-  },
+  T extends PerspectiveNode,
 >(perspective: T) {
   return {
     ...perspective,
@@ -119,7 +225,7 @@ function serializePerspective<
 
 export function serializeScorecardStructure<
   T extends {
-    perspectives?: Array<any>;
+    perspectives?: PerspectiveNode[];
   },
 >(scorecard: T) {
   return {
@@ -136,17 +242,18 @@ export function serializeScorecardStructure<
 
 async function getResponsibleDepartmentIds(
   departmentIds: readonly string[],
+  labels: readonly string[] = [],
 ): Promise<string[]> {
   const uniqueIds = [...new Set(departmentIds.filter(Boolean))];
 
-  if (uniqueIds.length === 0) {
+  if (uniqueIds.length === 0 && labels.length === 0) {
     throw new ScorecardServiceError(
       "Assign at least one responsible unit to each activity.",
       "VALIDATION_ERROR",
     );
   }
 
-  const departments = await prisma.department.findMany({
+  const departments = await scorecardDatabase().department.findMany({
     where: {
       id: {
         in: uniqueIds,
@@ -168,10 +275,7 @@ async function getResponsibleDepartmentIds(
   return uniqueIds;
 }
 
-async function getAuthorizedScorecard(
-  actor: ScorecardActor,
-  scorecardId: string,
-) {
+async function loadScorecardIdentity(scorecardId: string) {
   if (!scorecardId) {
     throw new ScorecardServiceError(
       "Scorecard ID is required.",
@@ -179,12 +283,14 @@ async function getAuthorizedScorecard(
     );
   }
 
-  const scorecard = await prisma.scorecard.findUnique({
+  const scorecard = await scorecardDatabase().scorecard.findUnique({
     where: { id: scorecardId },
     select: {
       id: true,
       departmentId: true,
       year: true,
+      validatedAt: true,
+      status: true,
     },
   });
 
@@ -192,30 +298,52 @@ async function getAuthorizedScorecard(
     throw new ScorecardServiceError("Scorecard not found.", "NOT_FOUND");
   }
 
-  if (
-    !actor.canAdministerAllDepartments &&
-    (!actor.departmentId || actor.departmentId !== scorecard.departmentId)
-  ) {
-    throw new ScorecardServiceError(
-      "You do not have access to this scorecard.",
-      "FORBIDDEN",
-    );
-  }
+  return scorecard;
+}
+
+async function getViewableScorecard(
+  actor: ScorecardActor,
+  scorecardId: string,
+) {
+  const scorecard = await loadScorecardIdentity(scorecardId);
+  const scope = await resolveDepartmentScope(actor);
+
+  assertCanViewDepartment(
+    scope,
+    scorecard.departmentId,
+    "You do not have access to this scorecard.",
+  );
 
   return scorecard;
+}
+
+/**
+ * Clears the validated flag whenever a structural change lands on a scorecard
+ * that had already passed validation. An administrator's correction must never
+ * leave a structurally changed scorecard looking validated.
+ */
+async function invalidateValidationIfNeeded(scorecardId: string): Promise<void> {
+  await scorecardDatabase().scorecard.updateMany({
+    where: { id: scorecardId, validatedAt: { not: null } },
+    data: { validatedAt: null, validatedByUserId: null },
+  });
 }
 
 /* -------------------------------------------------------------------------- */
 /* READ                                                                       */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Read a scorecard's structure. Requires *view* rights, so a parent-department
+ * administrator can inspect a descendant scorecard they may not edit.
+ */
 export async function getScorecardStructure(
   actor: ScorecardActor,
   scorecardId: string,
 ) {
-  await getAuthorizedScorecard(actor, scorecardId);
+  await getViewableScorecard(actor, scorecardId);
 
-  const scorecard = await prisma.scorecard.findUnique({
+  const scorecard = await scorecardDatabase().scorecard.findUnique({
     where: {
       id: scorecardId,
     },
@@ -253,7 +381,7 @@ export async function getScorecardStructure(
 /* PERSPECTIVES                                                               */
 /* -------------------------------------------------------------------------- */
 
-export async function createPerspective(
+async function createPerspectiveInternal(
   actor: ScorecardActor,
   input: {
     scorecardId: string;
@@ -261,16 +389,14 @@ export async function createPerspective(
     weight: number;
   },
 ) {
-  assertAdmin(actor);
-
-  await getAuthorizedScorecard(actor, input.scorecardId);
+  await getScorecardForWrite(actor, input.scorecardId);
 
   const name = assertValidName(input.name, "Perspective name");
   const weight = Number(input.weight);
 
   assertPositiveWeight(weight);
 
-  const existing = await prisma.perspective.findMany({
+  const existing = await scorecardDatabase().perspective.findMany({
     where: {
       scorecardId: input.scorecardId,
     },
@@ -279,16 +405,9 @@ export async function createPerspective(
     },
   });
 
-  const currentTotal = existing.reduce(
-    (sum, item) => sum + Number(item.weight),
-    0,
-  );
+  assertWeightTotal(sumDecimals([...existing.map((item) => item.weight), weight]));
 
-  const newTotal = currentTotal + weight;
-
-  assertWeightTotal(newTotal);
-
-  const created = await prisma.perspective.create({
+  const created = await scorecardDatabase().perspective.create({
     data: {
       scorecardId: input.scorecardId,
       name,
@@ -296,10 +415,12 @@ export async function createPerspective(
     },
   });
 
+  await invalidateValidationIfNeeded(input.scorecardId);
+
   return serializePerspective(created);
 }
 
-export async function updatePerspective(
+async function updatePerspectiveInternal(
   actor: ScorecardActor,
   input: {
     id: string;
@@ -307,9 +428,7 @@ export async function updatePerspective(
     weight: number;
   },
 ) {
-  assertAdmin(actor);
-
-  const existingPerspective = await prisma.perspective.findUnique({
+  const existingPerspective = await scorecardDatabase().perspective.findUnique({
     where: {
       id: input.id,
     },
@@ -324,14 +443,14 @@ export async function updatePerspective(
     throw new ScorecardServiceError("Perspective not found.", "NOT_FOUND");
   }
 
-  await getAuthorizedScorecard(actor, existingPerspective.scorecardId);
+  await getScorecardForWrite(actor, existingPerspective.scorecardId);
 
   const name = assertValidName(input.name, "Perspective name");
   const weight = Number(input.weight);
 
   assertPositiveWeight(weight);
 
-  const siblings = await prisma.perspective.findMany({
+  const siblings = await scorecardDatabase().perspective.findMany({
     where: {
       scorecardId: existingPerspective.scorecardId,
       NOT: {
@@ -343,14 +462,9 @@ export async function updatePerspective(
     },
   });
 
-  const siblingTotal = siblings.reduce(
-    (sum, item) => sum + Number(item.weight),
-    0,
-  );
+  assertWeightTotal(sumDecimals([...siblings.map((item) => item.weight), weight]));
 
-  assertWeightTotal(siblingTotal + weight);
-
-  const updated = await prisma.perspective.update({
+  const updated = await scorecardDatabase().perspective.update({
     where: {
       id: existingPerspective.id,
     },
@@ -360,16 +474,16 @@ export async function updatePerspective(
     },
   });
 
+  await invalidateValidationIfNeeded(existingPerspective.scorecardId);
+
   return serializePerspective(updated);
 }
 
-export async function deletePerspective(
+async function deletePerspectiveInternal(
   actor: ScorecardActor,
   perspectiveId: string,
 ) {
-  assertAdmin(actor);
-
-  const perspective = await prisma.perspective.findUnique({
+  const perspective = await scorecardDatabase().perspective.findUnique({
     where: {
       id: perspectiveId,
     },
@@ -388,7 +502,7 @@ export async function deletePerspective(
     throw new ScorecardServiceError("Perspective not found.", "NOT_FOUND");
   }
 
-  await getAuthorizedScorecard(actor, perspective.scorecardId);
+  await getScorecardForWrite(actor, perspective.scorecardId);
 
   if (perspective._count.objectives > 0) {
     throw new ScorecardServiceError(
@@ -397,11 +511,13 @@ export async function deletePerspective(
     );
   }
 
-  await prisma.perspective.delete({
+  await scorecardDatabase().perspective.delete({
     where: {
       id: perspectiveId,
     },
   });
+
+  await invalidateValidationIfNeeded(perspective.scorecardId);
 
   return {
     success: true as const,
@@ -412,7 +528,7 @@ export async function deletePerspective(
 /* OBJECTIVES                                                                 */
 /* -------------------------------------------------------------------------- */
 
-export async function createObjective(
+async function createObjectiveInternal(
   actor: ScorecardActor,
   input: {
     perspectiveId: string;
@@ -420,9 +536,7 @@ export async function createObjective(
     weight: number;
   },
 ) {
-  assertAdmin(actor);
-
-  const perspective = await prisma.perspective.findUnique({
+  const perspective = await scorecardDatabase().perspective.findUnique({
     where: {
       id: input.perspectiveId,
     },
@@ -436,14 +550,14 @@ export async function createObjective(
     throw new ScorecardServiceError("Perspective not found.", "NOT_FOUND");
   }
 
-  await getAuthorizedScorecard(actor, perspective.scorecardId);
+  await getScorecardForWrite(actor, perspective.scorecardId);
 
   const name = assertValidName(input.name, "Objective name");
   const weight = Number(input.weight);
 
   assertPositiveWeight(weight);
 
-  const existing = await prisma.objective.findMany({
+  const existing = await scorecardDatabase().objective.findMany({
     where: {
       perspectiveId: input.perspectiveId,
     },
@@ -452,14 +566,9 @@ export async function createObjective(
     },
   });
 
-  const currentTotal = existing.reduce(
-    (sum, item) => sum + Number(item.weight),
-    0,
-  );
+  assertWeightTotal(sumDecimals([...existing.map((item) => item.weight), weight]));
 
-  assertWeightTotal(currentTotal + weight);
-
-  const created = await prisma.objective.create({
+  const created = await scorecardDatabase().objective.create({
     data: {
       perspectiveId: input.perspectiveId,
       name,
@@ -467,10 +576,12 @@ export async function createObjective(
     },
   });
 
+  await invalidateValidationIfNeeded(perspective.scorecardId);
+
   return serializeObjective(created);
 }
 
-export async function updateObjective(
+async function updateObjectiveInternal(
   actor: ScorecardActor,
   input: {
     id: string;
@@ -478,9 +589,7 @@ export async function updateObjective(
     weight: number;
   },
 ) {
-  assertAdmin(actor);
-
-  const existingObjective = await prisma.objective.findUnique({
+  const existingObjective = await scorecardDatabase().objective.findUnique({
     where: {
       id: input.id,
     },
@@ -500,7 +609,7 @@ export async function updateObjective(
     throw new ScorecardServiceError("Objective not found.", "NOT_FOUND");
   }
 
-  await getAuthorizedScorecard(
+  await getScorecardForWrite(
     actor,
     existingObjective.perspective.scorecardId,
   );
@@ -510,7 +619,7 @@ export async function updateObjective(
 
   assertPositiveWeight(weight);
 
-  const siblings = await prisma.objective.findMany({
+  const siblings = await scorecardDatabase().objective.findMany({
     where: {
       perspectiveId: existingObjective.perspectiveId,
       NOT: {
@@ -522,14 +631,9 @@ export async function updateObjective(
     },
   });
 
-  const siblingTotal = siblings.reduce(
-    (sum, item) => sum + Number(item.weight),
-    0,
-  );
+  assertWeightTotal(sumDecimals([...siblings.map((item) => item.weight), weight]));
 
-  assertWeightTotal(siblingTotal + weight);
-
-  const updated = await prisma.objective.update({
+  const updated = await scorecardDatabase().objective.update({
     where: {
       id: existingObjective.id,
     },
@@ -539,16 +643,16 @@ export async function updateObjective(
     },
   });
 
+  await invalidateValidationIfNeeded(existingObjective.perspective.scorecardId);
+
   return serializeObjective(updated);
 }
 
-export async function deleteObjective(
+async function deleteObjectiveInternal(
   actor: ScorecardActor,
   objectiveId: string,
 ) {
-  assertAdmin(actor);
-
-  const objective = await prisma.objective.findUnique({
+  const objective = await scorecardDatabase().objective.findUnique({
     where: {
       id: objectiveId,
     },
@@ -571,7 +675,7 @@ export async function deleteObjective(
     throw new ScorecardServiceError("Objective not found.", "NOT_FOUND");
   }
 
-  await getAuthorizedScorecard(actor, objective.perspective.scorecardId);
+  await getScorecardForWrite(actor, objective.perspective.scorecardId);
 
   if (objective._count.activities > 0) {
     throw new ScorecardServiceError(
@@ -580,11 +684,13 @@ export async function deleteObjective(
     );
   }
 
-  await prisma.objective.delete({
+  await scorecardDatabase().objective.delete({
     where: {
       id: objectiveId,
     },
   });
+
+  await invalidateValidationIfNeeded(objective.perspective.scorecardId);
 
   return {
     success: true as const,
@@ -595,22 +701,23 @@ export async function deleteObjective(
 /* ACTIVITIES                                                                 */
 /* -------------------------------------------------------------------------- */
 
-export async function createActivity(
+async function createActivityInternal(
   actor: ScorecardActor,
   input: {
     objectiveId: string;
     name: string;
     weight: number;
     unitOfMeasure: UnitOfMeasure;
-    annualTarget: number;
-    baseline?: number;
+    annualTarget: number | string;
+    baseline?: number | string;
     remark?: string;
+    direction?: MeasurementDirection;
+    targetMetricMode?: TargetMetricMode;
     responsibleDepartmentIds: string[];
+    responsibleUnitLabels?: string[];
   },
 ) {
-  assertAdmin(actor);
-
-  const objective = await prisma.objective.findUnique({
+  const objective = await scorecardDatabase().objective.findUnique({
     where: {
       id: input.objectiveId,
     },
@@ -628,30 +735,18 @@ export async function createActivity(
     throw new ScorecardServiceError("Objective not found.", "NOT_FOUND");
   }
 
-  await getAuthorizedScorecard(actor, objective.perspective.scorecardId);
+  await getScorecardForWrite(actor, objective.perspective.scorecardId);
 
   const name = assertValidName(input.name, "Activity name");
   const weight = Number(input.weight);
-  const annualTarget = Number(input.annualTarget);
-  const baseline = Number(input.baseline ?? 0);
+  const annualTarget = storedStructureValue(input.annualTarget, "Annual target");
+  const baseline = storedStructureValue(input.baseline ?? 0, "Baseline");
+  const direction = normalizeDirection(input.direction);
+  const targetMetricMode = normalizeTargetMetricMode(input.targetMetricMode);
 
   assertPositiveWeight(weight);
 
-  if (!Number.isFinite(annualTarget)) {
-    throw new ScorecardServiceError(
-      "Annual target must be a valid number.",
-      "VALIDATION_ERROR",
-    );
-  }
-
-  if (!Number.isFinite(baseline)) {
-    throw new ScorecardServiceError(
-      "Baseline must be a valid number.",
-      "VALIDATION_ERROR",
-    );
-  }
-
-  const existing = await prisma.activity.findMany({
+  const existing = await scorecardDatabase().activity.findMany({
     where: {
       objectiveId: input.objectiveId,
     },
@@ -660,14 +755,9 @@ export async function createActivity(
     },
   });
 
-  const currentTotal = existing.reduce(
-    (sum, item) => sum + Number(item.weight),
-    0,
-  );
+  assertWeightTotal(sumDecimals([...existing.map((item) => item.weight), weight]));
 
-  assertWeightTotal(currentTotal + weight);
-
-  const lastActivity = await prisma.activity.findFirst({
+  const lastActivity = await scorecardDatabase().activity.findFirst({
     where: {
       objectiveId: input.objectiveId,
     },
@@ -680,11 +770,15 @@ export async function createActivity(
   });
 
   const sortOrder = (lastActivity?.sortOrder ?? -1) + 1;
+  const responsibleUnitLabels = [...new Set((input.responsibleUnitLabels ?? []).map(normalizeName).filter(Boolean))];
+  if (responsibleUnitLabels.length > 50 || responsibleUnitLabels.some((name) => name.length > 150)) {
+    throw new ScorecardServiceError("Responsible unit labels must be 150 characters or fewer, with at most 50 labels.", "VALIDATION_ERROR");
+  }
   const responsibleDepartmentIds = await getResponsibleDepartmentIds(
-    input.responsibleDepartmentIds,
+    input.responsibleDepartmentIds, responsibleUnitLabels,
   );
 
-  const created = await prisma.activity.create({
+  const created = await scorecardDatabase().activity.create({
     data: {
       objectiveId: input.objectiveId,
       name,
@@ -692,8 +786,11 @@ export async function createActivity(
       unitOfMeasure: input.unitOfMeasure,
       annualTarget,
       baseline,
+      direction,
+      targetMetricMode,
       remark: input.remark?.trim() || null,
       sortOrder,
+      responsibleUnitLabels,
       responsibleUnits: {
         create: responsibleDepartmentIds.map((departmentId) => ({
           departmentId,
@@ -702,25 +799,28 @@ export async function createActivity(
     },
   });
 
+  await invalidateValidationIfNeeded(objective.perspective.scorecardId);
+
   return serializeActivity(created);
 }
 
-export async function updateActivity(
+async function updateActivityInternal(
   actor: ScorecardActor,
   input: {
     id: string;
     name: string;
     weight: number;
     unitOfMeasure: UnitOfMeasure;
-    annualTarget: number;
-    baseline?: number;
+    annualTarget: number | string;
+    baseline?: number | string;
     remark?: string;
+    direction?: MeasurementDirection;
+    targetMetricMode?: TargetMetricMode;
     responsibleDepartmentIds: string[];
+    responsibleUnitLabels?: string[];
   },
 ) {
-  assertAdmin(actor);
-
-  const existingActivity = await prisma.activity.findUnique({
+  const existingActivity = await scorecardDatabase().activity.findUnique({
     where: {
       id: input.id,
     },
@@ -728,6 +828,9 @@ export async function updateActivity(
       id: true,
       objectiveId: true,
       weight: true,
+      responsibleUnitLabels: true,
+      targetMetricMode: true,
+      _count: { select: { monthlyPlans: true, monthlyActuals: true } },
       objective: {
         select: {
           perspective: {
@@ -744,33 +847,24 @@ export async function updateActivity(
     throw new ScorecardServiceError("Activity not found.", "NOT_FOUND");
   }
 
-  await getAuthorizedScorecard(
+  await getScorecardForWrite(
     actor,
     existingActivity.objective.perspective.scorecardId,
   );
 
   const name = assertValidName(input.name, "Activity name");
   const weight = Number(input.weight);
-  const annualTarget = Number(input.annualTarget);
-  const baseline = Number(input.baseline ?? 0);
+  const annualTarget = storedStructureValue(input.annualTarget, "Annual target");
+  const baseline = storedStructureValue(input.baseline ?? 0, "Baseline");
+  const direction = normalizeDirection(input.direction);
+  const targetMetricMode = normalizeTargetMetricMode(input.targetMetricMode ?? existingActivity.targetMetricMode);
+  if (targetMetricMode !== existingActivity.targetMetricMode && (existingActivity._count.monthlyPlans || existingActivity._count.monthlyActuals)) {
+    throw new ScorecardServiceError("The target metric method cannot change after monthly data has been saved. Create a new activity with the required method to preserve existing results.", "CONFLICT");
+  }
 
   assertPositiveWeight(weight);
 
-  if (!Number.isFinite(annualTarget)) {
-    throw new ScorecardServiceError(
-      "Annual target must be a valid number.",
-      "VALIDATION_ERROR",
-    );
-  }
-
-  if (!Number.isFinite(baseline)) {
-    throw new ScorecardServiceError(
-      "Baseline must be a valid number.",
-      "VALIDATION_ERROR",
-    );
-  }
-
-  const siblings = await prisma.activity.findMany({
+  const siblings = await scorecardDatabase().activity.findMany({
     where: {
       objectiveId: existingActivity.objectiveId,
       NOT: {
@@ -782,17 +876,16 @@ export async function updateActivity(
     },
   });
 
-  const siblingTotal = siblings.reduce(
-    (sum, item) => sum + Number(item.weight),
-    0,
-  );
-
-  assertWeightTotal(siblingTotal + weight);
+  assertWeightTotal(sumDecimals([...siblings.map((item) => item.weight), weight]));
+  const responsibleUnitLabels = [...new Set((input.responsibleUnitLabels ?? existingActivity.responsibleUnitLabels).map(normalizeName).filter(Boolean))];
+  if (responsibleUnitLabels.length > 50 || responsibleUnitLabels.some((name) => name.length > 150)) {
+    throw new ScorecardServiceError("Responsible unit labels must be 150 characters or fewer, with at most 50 labels.", "VALIDATION_ERROR");
+  }
   const responsibleDepartmentIds = await getResponsibleDepartmentIds(
-    input.responsibleDepartmentIds,
+    input.responsibleDepartmentIds, responsibleUnitLabels,
   );
 
-  const updated = await prisma.activity.update({
+  const updated = await scorecardDatabase().activity.update({
     where: {
       id: existingActivity.id,
     },
@@ -802,7 +895,10 @@ export async function updateActivity(
       unitOfMeasure: input.unitOfMeasure,
       annualTarget,
       baseline,
+      direction,
+      targetMetricMode,
       remark: input.remark?.trim() || null,
+      responsibleUnitLabels,
       responsibleUnits: {
         deleteMany: {},
         create: responsibleDepartmentIds.map((departmentId) => ({
@@ -812,16 +908,18 @@ export async function updateActivity(
     },
   });
 
+  await invalidateValidationIfNeeded(
+    existingActivity.objective.perspective.scorecardId,
+  );
+
   return serializeActivity(updated);
 }
 
-export async function deleteActivity(
+async function deleteActivityInternal(
   actor: ScorecardActor,
   activityId: string,
 ) {
-  assertAdmin(actor);
-
-  const activity = await prisma.activity.findUnique({
+  const activity = await scorecardDatabase().activity.findUnique({
     where: {
       id: activityId,
     },
@@ -849,7 +947,7 @@ export async function deleteActivity(
     throw new ScorecardServiceError("Activity not found.", "NOT_FOUND");
   }
 
-  await getAuthorizedScorecard(
+  await getScorecardForWrite(
     actor,
     activity.objective.perspective.scorecardId,
   );
@@ -861,13 +959,53 @@ export async function deleteActivity(
     );
   }
 
-  await prisma.activity.delete({
+  await scorecardDatabase().activity.delete({
     where: {
       id: activityId,
     },
   });
 
+  await invalidateValidationIfNeeded(
+    activity.objective.perspective.scorecardId,
+  );
+
   return {
     success: true as const,
   };
+}
+
+export function createPerspective(...args: Parameters<typeof createPerspectiveInternal>) {
+  return withScorecardWrite(() => createPerspectiveInternal(...args));
+}
+
+export function updatePerspective(...args: Parameters<typeof updatePerspectiveInternal>) {
+  return withScorecardWrite(() => updatePerspectiveInternal(...args));
+}
+
+export function deletePerspective(...args: Parameters<typeof deletePerspectiveInternal>) {
+  return withScorecardWrite(() => deletePerspectiveInternal(...args));
+}
+
+export function createObjective(...args: Parameters<typeof createObjectiveInternal>) {
+  return withScorecardWrite(() => createObjectiveInternal(...args));
+}
+
+export function updateObjective(...args: Parameters<typeof updateObjectiveInternal>) {
+  return withScorecardWrite(() => updateObjectiveInternal(...args));
+}
+
+export function deleteObjective(...args: Parameters<typeof deleteObjectiveInternal>) {
+  return withScorecardWrite(() => deleteObjectiveInternal(...args));
+}
+
+export function createActivity(...args: Parameters<typeof createActivityInternal>) {
+  return withScorecardWrite(() => createActivityInternal(...args));
+}
+
+export function updateActivity(...args: Parameters<typeof updateActivityInternal>) {
+  return withScorecardWrite(() => updateActivityInternal(...args));
+}
+
+export function deleteActivity(...args: Parameters<typeof deleteActivityInternal>) {
+  return withScorecardWrite(() => deleteActivityInternal(...args));
 }

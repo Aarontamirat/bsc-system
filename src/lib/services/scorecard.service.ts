@@ -1,14 +1,22 @@
 import "server-only";
 
-import { prisma } from "@/lib/prisma";
-import { UserRole } from "@/generated/prisma/client";
+import { lockScorecard, scorecardDatabase, withScorecardWrite } from "./scorecard-write";
+import { isFinalWeightTotalValid } from "@/lib/bsc-calculations";
+import {
+  ScorecardServiceError,
+  type ScorecardActor,
+} from "@/lib/services/scorecard-errors";
+import {
+  assertCanEditDepartment,
+  assertCanCreateDepartmentScorecard,
+  assertCanDeleteDepartmentScorecard,
+  assertCanViewDepartment,
+  canEditScorecardStructure,
+  resolveDepartmentScope,
+} from "@/lib/department-scope";
 
-export type ScorecardActor = {
-  userId: string;
-  role: UserRole;
-  departmentId: string;
-  canAdministerAllDepartments: boolean;
-};
+export { ScorecardServiceError };
+export type { ScorecardActor };
 
 export type CreateScorecardInput = {
   departmentId: string;
@@ -19,21 +27,6 @@ export type UpdateScorecardInput = {
   departmentId?: string;
   year?: number;
 };
-
-export class ScorecardServiceError extends Error {
-  constructor(
-    message: string,
-    public readonly code:
-      | "UNAUTHORIZED"
-      | "FORBIDDEN"
-      | "NOT_FOUND"
-      | "CONFLICT"
-      | "VALIDATION_ERROR",
-  ) {
-    super(message);
-    this.name = "ScorecardServiceError";
-  }
-}
 
 const SCORECARD_INCLUDE = {
   department: true,
@@ -57,38 +50,6 @@ const SCORECARD_INCLUDE = {
     },
   },
 } as const;
-
-function assertAdmin(actor: ScorecardActor): void {
-  if (actor.role !== UserRole.ADMIN) {
-    throw new ScorecardServiceError(
-      "Only administrators can modify scorecards.",
-      "FORBIDDEN",
-    );
-  }
-}
-
-function assertDepartmentAccess(
-  actor: ScorecardActor,
-  departmentId: string,
-): void {
-  if (actor.canAdministerAllDepartments) {
-    return;
-  }
-
-  if (!actor.departmentId) {
-    throw new ScorecardServiceError(
-      "Your account is not assigned to a department.",
-      "FORBIDDEN",
-    );
-  }
-
-  if (actor.departmentId !== departmentId) {
-    throw new ScorecardServiceError(
-      "You do not have access to this department's scorecard.",
-      "FORBIDDEN",
-    );
-  }
-}
 
 function assertValidYear(year: number): void {
   if (!Number.isInteger(year) || year < 2000 || year > 2100) {
@@ -116,9 +77,19 @@ function assertWeightTotal(
     );
   }
 
-  if (Math.abs(total - 100) > 0.01) {
+  if (items.length === 0) {
     throw new ScorecardServiceError(
-      `${label} weights must total exactly 100%. Current total: ${total.toFixed(2)}%.`,
+      `${label} must contain at least one item.`,
+      "VALIDATION_ERROR",
+    );
+  }
+
+  // Uses the shared decimal rule rather than a locally invented tolerance, so
+  // anything this function locks as validated is guaranteed to satisfy the
+  // scoring module's own weight check.
+  if (!isFinalWeightTotalValid(total)) {
+    throw new ScorecardServiceError(
+      `${label} weights must total exactly 100%. Current total: ${total.toFixed(4)}%.`,
       "VALIDATION_ERROR",
     );
   }
@@ -128,30 +99,44 @@ function assertWeightTotal(
    Serialization Helpers (Convert Decimal Instances to Standard JS Numbers)
    ========================================================================== */
 
+/**
+ * The minimal shape each serialization step needs from the tree it walks.
+ * Constraining the generics to these (instead of `any`) keeps every extra
+ * field on the caller's objects while still allowing the recursion.
+ */
+type ActivityNode = {
+  weight: unknown;
+  annualTarget?: unknown;
+  baseline?: unknown;
+};
+
+type ObjectiveNode = {
+  weight: unknown;
+  activities?: ActivityNode[];
+};
+
+type PerspectiveNode = {
+  weight: unknown;
+  objectives?: ObjectiveNode[];
+};
+
 function serializeActivity<
-  T extends {
-    weight: unknown;
-    annualTarget?: unknown;
-    baseline?: unknown;
-  },
+  T extends ActivityNode,
 >(activity: T) {
   return {
     ...activity,
     weight: Number(activity.weight),
     ...(activity.annualTarget !== undefined
-      ? { annualTarget: Number(activity.annualTarget) }
+      ? { annualTarget: Number(activity.annualTarget), annualTargetExact: String(activity.annualTarget) }
       : {}),
     ...(activity.baseline !== undefined
-      ? { baseline: Number(activity.baseline) }
+      ? { baseline: Number(activity.baseline), baselineExact: String(activity.baseline) }
       : {}),
   };
 }
 
 function serializeObjective<
-  T extends {
-    weight: unknown;
-    activities?: Array<any>;
-  },
+  T extends ObjectiveNode,
 >(objective: T) {
   return {
     ...objective,
@@ -161,10 +146,7 @@ function serializeObjective<
 }
 
 function serializePerspective<
-  T extends {
-    weight: unknown;
-    objectives?: Array<any>;
-  },
+  T extends PerspectiveNode,
 >(perspective: T) {
   return {
     ...perspective,
@@ -175,7 +157,7 @@ function serializePerspective<
 
 export function serializeScorecard<
   T extends {
-    perspectives?: Array<any>;
+    perspectives?: PerspectiveNode[];
   },
 >(scorecard: T) {
   return {
@@ -191,27 +173,22 @@ export function serializeScorecard<
 /**
  * Return all scorecards visible to the current user.
  *
- * Administration administrators:
- *   - Can see every department.
- *
- * Department users:
- *   - Can see only their assigned department.
+ * All actors, including global account administrators, need explicit View grants.
+ * Hierarchy relationships never widen the result.
  */
 export async function getScorecards(actor: ScorecardActor, year?: number) {
   if (year !== undefined) {
     assertValidYear(year);
   }
 
-  const where = actor.canAdministerAllDepartments
-    ? {
-        ...(year !== undefined ? { year } : {}),
-      }
-    : {
-        departmentId: actor.departmentId ?? "__NO_DEPARTMENT__",
-        ...(year !== undefined ? { year } : {}),
-      };
+  const scope = await resolveDepartmentScope(actor);
 
-  const scorecards = await prisma.scorecard.findMany({
+  const where = {
+    departmentId: { in: scope.viewableDepartmentIds },
+    ...(year !== undefined ? { year } : {}),
+  };
+
+  const scorecards = await scorecardDatabase().scorecard.findMany({
     where,
     include: SCORECARD_INCLUDE,
     orderBy: [
@@ -243,7 +220,7 @@ export async function getScorecardById(
     );
   }
 
-  const scorecard = await prisma.scorecard.findUnique({
+  const scorecard = await scorecardDatabase().scorecard.findUnique({
     where: {
       id: scorecardId,
     },
@@ -254,7 +231,13 @@ export async function getScorecardById(
     throw new ScorecardServiceError("Scorecard not found.", "NOT_FOUND");
   }
 
-  assertDepartmentAccess(actor, scorecard.departmentId);
+  const scope = await resolveDepartmentScope(actor);
+
+  assertCanViewDepartment(
+    scope,
+    scorecard.departmentId,
+    "You do not have access to this department's scorecard.",
+  );
 
   return serializeScorecard(scorecard);
 }
@@ -262,14 +245,13 @@ export async function getScorecardById(
 /**
  * Create a new yearly scorecard for a department.
  *
- * There can only be one scorecard for a department/fiscal year.
+ * One scorecard per department/fiscal year. Department members may create
+ * scorecards only where explicitly granted Create access.
  */
-export async function createScorecard(
+async function createScorecardInternal(
   actor: ScorecardActor,
   input: CreateScorecardInput,
 ) {
-  assertAdmin(actor);
-
   if (!input.departmentId) {
     throw new ScorecardServiceError(
       "Department is required.",
@@ -279,7 +261,7 @@ export async function createScorecard(
 
   assertValidYear(input.year);
 
-  const department = await prisma.department.findUnique({
+  const department = await scorecardDatabase().department.findUnique({
     where: {
       id: input.departmentId,
     },
@@ -293,9 +275,11 @@ export async function createScorecard(
     throw new ScorecardServiceError("Department not found.", "NOT_FOUND");
   }
 
-  assertDepartmentAccess(actor, department.id);
+  const scope = await resolveDepartmentScope(actor);
 
-  const existingScorecard = await prisma.scorecard.findUnique({
+  assertCanCreateDepartmentScorecard(scope, department.id);
+
+  const existingScorecard = await scorecardDatabase().scorecard.findUnique({
     where: {
       departmentId_year: {
         departmentId: input.departmentId,
@@ -314,7 +298,7 @@ export async function createScorecard(
     );
   }
 
-  const createdScorecard = await prisma.scorecard.create({
+  const createdScorecard = await scorecardDatabase().scorecard.create({
     data: {
       departmentId: input.departmentId,
       year: input.year,
@@ -330,14 +314,13 @@ export async function createScorecard(
  *
  * Hierarchy contents are intentionally not modified here.
  */
-export async function updateScorecard(
+async function updateScorecardInternal(
   actor: ScorecardActor,
   scorecardId: string,
   input: UpdateScorecardInput,
 ) {
-  assertAdmin(actor);
-
-  const existing = await prisma.scorecard.findUnique({
+  await lockScorecard(scorecardDatabase(), scorecardId);
+  const existing = await scorecardDatabase().scorecard.findUnique({
     where: {
       id: scorecardId,
     },
@@ -345,6 +328,8 @@ export async function updateScorecard(
       id: true,
       departmentId: true,
       year: true,
+      status: true,
+      _count: { select: { monthlyPlans: true, monthlyActuals: true } },
     },
   });
 
@@ -352,8 +337,26 @@ export async function updateScorecard(
     throw new ScorecardServiceError("Scorecard not found.", "NOT_FOUND");
   }
 
-  assertDepartmentAccess(actor, existing.departmentId);
+  const scope = await resolveDepartmentScope(actor);
 
+  assertCanViewDepartment(scope, existing.departmentId);
+  assertCanEditDepartment(scope, existing.departmentId);
+
+  // Changing the owning department or year rewrites what the scorecard *is*.
+  // A record that is under review or approved is frozen until it is reopened.
+  if (existing.status === "SUBMITTED" || existing.status === "APPROVED") {
+    throw new ScorecardServiceError(
+      existing.status === "SUBMITTED"
+        ? "This scorecard is awaiting review and its identity cannot be changed."
+        : "This scorecard has been approved. A company-wide administrator must reopen it before its identity can change.",
+      "CONFLICT",
+    );
+  }
+
+  if ((input.departmentId && input.departmentId !== existing.departmentId || input.year && input.year !== existing.year) &&
+      (existing._count.monthlyPlans > 0 || existing._count.monthlyActuals > 0)) {
+    throw new ScorecardServiceError("A scorecard with monthly data cannot be moved to another department or fiscal year.", "CONFLICT");
+  }
   const departmentId = input.departmentId ?? existing.departmentId;
   const year = input.year ?? existing.year;
 
@@ -366,7 +369,7 @@ export async function updateScorecard(
 
   assertValidYear(year);
 
-  const department = await prisma.department.findUnique({
+  const department = await scorecardDatabase().department.findUnique({
     where: {
       id: departmentId,
     },
@@ -380,9 +383,9 @@ export async function updateScorecard(
     throw new ScorecardServiceError("Department not found.", "NOT_FOUND");
   }
 
-  assertDepartmentAccess(actor, department.id);
+  assertCanEditDepartment(scope, department.id);
 
-  const duplicate = await prisma.scorecard.findFirst({
+  const duplicate = await scorecardDatabase().scorecard.findFirst({
     where: {
       departmentId,
       year,
@@ -402,7 +405,7 @@ export async function updateScorecard(
     );
   }
 
-  const updatedScorecard = await prisma.scorecard.update({
+  const updatedScorecard = await scorecardDatabase().scorecard.update({
     where: {
       id: scorecardId,
     },
@@ -417,23 +420,50 @@ export async function updateScorecard(
 }
 
 /**
- * Validate the complete BSC weight hierarchy.
+ * Verify the complete BSC weight hierarchy before explicit review submission.
  *
  * Rules:
  *   Perspectives inside a scorecard = 100%
  *   Objectives inside every perspective = 100%
  *   Activities inside every objective = 100%
+ *
+ * A successful run stamps `validatedAt`; the draft remains editable until
+ * submitted. A structural edit clears verification. Failed verification must
+ * never mark a draft ready or lock it.
  */
-export async function validateScorecardWeights(
+async function validateScorecardWeightsInternal(
   actor: ScorecardActor,
   scorecardId: string,
-): Promise<{ valid: true }> {
+): Promise<{ valid: true; validatedAt: string }> {
+  await lockScorecard(scorecardDatabase(), scorecardId);
   const scorecard = await getScorecardById(actor, scorecardId);
+
+  const scope = await resolveDepartmentScope(actor);
+
+  // Verification requires owning-department edit rights, not mere visibility.
+  if (
+    !canEditScorecardStructure(scope, {
+      departmentId: scorecard.departmentId,
+      validatedAt: scorecard.validatedAt,
+    })
+  ) {
+    throw new ScorecardServiceError(
+      "You do not have permission to validate this scorecard.",
+      "FORBIDDEN",
+    );
+  }
 
   if (scorecard.perspectives.length === 0) {
     throw new ScorecardServiceError(
       "Scorecard must contain at least one perspective.",
       "VALIDATION_ERROR",
+    );
+  }
+
+  if (scorecard.status === "SUBMITTED" || scorecard.status === "APPROVED") {
+    throw new ScorecardServiceError(
+      "This scorecard is locked by the review workflow and cannot be re-validated. Reopen the review first if a correction is required.",
+      "CONFLICT",
     );
   }
 
@@ -467,9 +497,67 @@ export async function validateScorecardWeights(
     }
   }
 
+  const validatedAt = new Date();
+
+  await scorecardDatabase().scorecard.update({
+    where: { id: scorecardId },
+    data: {
+      validatedAt,
+      validatedByUserId: actor.userId,
+    },
+  });
+
   return {
     valid: true,
+    validatedAt: validatedAt.toISOString(),
   };
+}
+
+/**
+ * Clear the validated flag after an administrator changes a locked structure.
+ * The structure must be re-validated before it is trusted again.
+ */
+async function reopenScorecardStructureInternal(
+  actor: ScorecardActor,
+  scorecardId: string,
+): Promise<void> {
+  const scope = await resolveDepartmentScope(actor);
+
+  await lockScorecard(scorecardDatabase(), scorecardId);
+  const scorecard = await scorecardDatabase().scorecard.findUnique({
+    where: { id: scorecardId },
+    select: { id: true, departmentId: true, validatedAt: true, status: true },
+  });
+
+  if (!scorecard) {
+    throw new ScorecardServiceError("Scorecard not found.", "NOT_FOUND");
+  }
+
+  if (!canEditScorecardStructure(scope, scorecard)) {
+    throw new ScorecardServiceError(
+      "You do not have permission to reopen this scorecard.",
+      "FORBIDDEN",
+    );
+  }
+
+  // Clearing the validated flag is a structural change. Once the record is with
+  // a reviewer it may only be unlocked through the review workflow, which keeps
+  // the decision and the actor in the history.
+  if (scorecard.status === "SUBMITTED" || scorecard.status === "APPROVED") {
+    throw new ScorecardServiceError(
+      "This scorecard is locked by the review workflow. Use the review controls to reopen it.",
+      "CONFLICT",
+    );
+  }
+
+  if (scorecard.validatedAt === null) {
+    return;
+  }
+
+  await scorecardDatabase().scorecard.update({
+    where: { id: scorecardId },
+    data: { validatedAt: null, validatedByUserId: null },
+  });
 }
 
 /**
@@ -479,13 +567,13 @@ export async function validateScorecardWeights(
  * through monthly plans/actuals and potentially destroying performance
  * history.
  */
-export async function deleteScorecard(
+async function deleteScorecardInternal(
   actor: ScorecardActor,
   scorecardId: string,
 ) {
-  assertAdmin(actor);
+  await lockScorecard(scorecardDatabase(), scorecardId);
 
-  const scorecard = await prisma.scorecard.findUnique({
+  const scorecard = await scorecardDatabase().scorecard.findUnique({
     where: {
       id: scorecardId,
     },
@@ -493,6 +581,7 @@ export async function deleteScorecard(
       id: true,
       departmentId: true,
       year: true,
+      status: true,
       monthlyPlans: {
         select: {
           id: true,
@@ -512,7 +601,10 @@ export async function deleteScorecard(
     throw new ScorecardServiceError("Scorecard not found.", "NOT_FOUND");
   }
 
-  assertDepartmentAccess(actor, scorecard.departmentId);
+  const scope = await resolveDepartmentScope(actor);
+
+  assertCanViewDepartment(scope, scorecard.departmentId);
+  assertCanDeleteDepartmentScorecard(scope, scorecard.departmentId);
 
   if (
     scorecard.monthlyPlans.length > 0 ||
@@ -524,7 +616,14 @@ export async function deleteScorecard(
     );
   }
 
-  await prisma.scorecard.delete({
+  if (scorecard.status !== "DRAFT" && scorecard.status !== "REJECTED") {
+    throw new ScorecardServiceError(
+      "A scorecard under review or approved cannot be deleted. Reopen it first.",
+      "CONFLICT",
+    );
+  }
+
+  await scorecardDatabase().scorecard.delete({
     where: {
       id: scorecardId,
     },
@@ -533,4 +632,24 @@ export async function deleteScorecard(
   return {
     success: true as const,
   };
+}
+
+export function createScorecard(...args: Parameters<typeof createScorecardInternal>) {
+  return withScorecardWrite(() => createScorecardInternal(...args));
+}
+
+export function updateScorecard(...args: Parameters<typeof updateScorecardInternal>) {
+  return withScorecardWrite(() => updateScorecardInternal(...args));
+}
+
+export function validateScorecardWeights(...args: Parameters<typeof validateScorecardWeightsInternal>) {
+  return withScorecardWrite(() => validateScorecardWeightsInternal(...args));
+}
+
+export function reopenScorecardStructure(...args: Parameters<typeof reopenScorecardStructureInternal>) {
+  return withScorecardWrite(() => reopenScorecardStructureInternal(...args));
+}
+
+export function deleteScorecard(...args: Parameters<typeof deleteScorecardInternal>) {
+  return withScorecardWrite(() => deleteScorecardInternal(...args));
 }

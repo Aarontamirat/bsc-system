@@ -30,6 +30,7 @@ type Department = {
 
 type Props = {
   departments: Department[];
+  initialYear?: number;
 };
 
 function getCurrentFiscalYear(): number {
@@ -42,7 +43,7 @@ function getCurrentFiscalYear(): number {
   return calendarMonth >= 6 ? calendarYear : calendarYear - 1;
 }
 
-export function ScorecardCreateDialog({ departments }: Props) {
+export function ScorecardCreateDialog({ departments, initialYear }: Props) {
   const router = useRouter();
 
   const [open, setOpen] = useState(false);
@@ -50,17 +51,22 @@ export function ScorecardCreateDialog({ departments }: Props) {
 
   const currentFiscalYear = getCurrentFiscalYear();
 
-  const [departmentId, setDepartmentId] = useState("");
-  const [year, setYear] = useState(String(currentFiscalYear));
+  const defaultDepartmentId = departments.length === 1 ? departments[0].id : "";
+  const defaultYear = initialYear ?? currentFiscalYear;
+  const [departmentId, setDepartmentId] = useState(defaultDepartmentId);
+  const [year, setYear] = useState(String(defaultYear));
 
-  const years = Array.from(
+  // Find the currently selected department object
+  const selectedDepartment = departments.find((d) => d.id === departmentId);
+
+  const years = [...new Set([defaultYear, ...Array.from(
     { length: 7 },
     (_, index) => currentFiscalYear - 2 + index,
-  );
+  )])].sort((a, b) => a - b);
 
   function resetForm() {
-    setDepartmentId("");
-    setYear(String(currentFiscalYear));
+    setDepartmentId(defaultDepartmentId);
+    setYear(String(defaultYear));
   }
 
   function handleOpenChange(nextOpen: boolean) {
@@ -111,7 +117,7 @@ export function ScorecardCreateDialog({ departments }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <Button onClick={() => setOpen(true)}>+ New Scorecard</Button>
+      <Button disabled={departments.length === 0} onClick={() => setOpen(true)}>+ New Scorecard</Button>
 
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
@@ -137,7 +143,9 @@ export function ScorecardCreateDialog({ departments }: Props) {
               onValueChange={(value) => setDepartmentId(value ?? "")}
               disabled={pending}>
               <SelectTrigger id="scorecard-department" className="w-full">
-                <SelectValue placeholder="Select department" />
+                <SelectValue placeholder="Select department">
+                  {selectedDepartment?.name}
+                </SelectValue>
               </SelectTrigger>
 
               <SelectContent className="z-50 min-w-(--radix-select-trigger-width) bg-(--background) dark:bg-slate-950 border border-slate-200 dark:border-slate-800 shadow-lg rounded-md p-1">

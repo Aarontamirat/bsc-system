@@ -3,7 +3,15 @@ export type AppUserRole = "ADMIN" | "USER";
 export type NavigationItem = {
   label: string;
   href: string;
-  icon: "dashboard" | "scorecard" | "data" | "report" | "department" | "users";
+  icon:
+    | "dashboard"
+    | "scorecard"
+    | "data"
+    | "report"
+    | "department"
+    | "users"
+    | "excel"
+    | "bell";
   description: string;
   roles?: AppUserRole[];
   enabled: boolean;
@@ -57,6 +65,7 @@ export const navigationGroups: NavigationGroup[] = [
         roles: ["ADMIN", "USER"],
         enabled: true,
       },
+
     ],
   },
 
@@ -77,6 +86,14 @@ export const navigationGroups: NavigationGroup[] = [
         icon: "users",
         description: "Manage BSC system accounts.",
         roles: ["ADMIN"],
+        enabled: true,
+      },
+      {
+        label: "Excel Import",
+        href: "/admin/import",
+        icon: "excel",
+        description: "Download templates and import scorecard data.",
+        roles: ["ADMIN", "USER"],
         enabled: true,
       },
     ],

@@ -3,7 +3,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { createUserAction, updateUserAction } from "@/app/actions/admin";
-import { listDepartments, listUsers } from "@/lib/services/admin.service";
+import { listDepartmentOptions, listUsers } from "@/lib/services/admin.service";
+import { UserDepartmentAccess } from "@/components/admin/user-department-access";
 import { UserRole } from "@/generated/prisma/client";
 import { getScorecardActorOrRedirect } from "@/lib/scorecard-actor";
 
@@ -29,7 +30,7 @@ export default async function UsersPage({ searchParams }: UsersPageProps) {
   // Fetch users and conditionally fetch departments (only needed for admins creating/assigning users)
   const [allUsers, departments] = await Promise.all([
     listUsers(actor),
-    isAdmin ? listDepartments(actor) : Promise.resolve([]),
+    isAdmin ? listDepartmentOptions(actor) : Promise.resolve([]),
   ]);
 
   // Non-admins can only see their own user record
@@ -102,7 +103,7 @@ export default async function UsersPage({ searchParams }: UsersPageProps) {
                 name="departmentId"
                 required
                 className="h-9 rounded-md border border-slate-200 px-3 text-sm">
-                {departments.map((department) => (
+                {departments.filter((department) => department.isActive && (actor.canAdministerAllDepartments || department.id === actor.departmentId)).map((department) => (
                   <option key={department.id} value={department.id}>
                     {department.name}
                   </option>
@@ -154,7 +155,7 @@ export default async function UsersPage({ searchParams }: UsersPageProps) {
                       name="departmentId"
                       defaultValue={user.departmentId}
                       className="h-9 rounded-md border border-slate-200 px-3 text-sm">
-                      {departments.map((department) => (
+                      {departments.filter((department) => actor.canAdministerAllDepartments || department.id === actor.departmentId).map((department) => (
                         <option key={department.id} value={department.id}>
                           {department.name}
                         </option>
@@ -196,6 +197,9 @@ export default async function UsersPage({ searchParams }: UsersPageProps) {
                   {user.isActive ? "Active" : "Inactive"}
                 </Badge>
               </div>
+              {actor.canAdministerAllDepartments ? <UserDepartmentAccess key={`${user.id}-${user.updatedAt.toISOString()}`} userId={user.id} username={user.username} homeDepartmentId={user.departmentId} departments={departments} grants={user.departmentAccess} /> : (
+                <p className="mt-4 text-xs text-muted-foreground">Department access: {user.departmentAccess.filter((grant) => grant.canView).map((grant) => `${grant.department.name} (${["view", grant.canCreate && "create", grant.canEdit && "edit", grant.canDelete && "delete", grant.canReview && "review"].filter(Boolean).join(", ")})`).join(" · ") || "No departments assigned"}. An Administration administrator can change these rights.</p>
+              )}
             </CardContent>
           </Card>
         ))}

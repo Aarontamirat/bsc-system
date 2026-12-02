@@ -1,0 +1,39 @@
+▲ Next.js 16.3.3 (webpack)
+✓ Running next.config.ts took 28ms
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 14.2s
+  Running TypeScript ...
+  Finished TypeScript in 5.3s ...
+  Collecting page data using 7 workers ...
+  Generating static pages using 7 workers (0/8) ...
+  Generating static pages using 7 workers (2/8) 
+  Generating static pages using 7 workers (4/8) 
+  Generating static pages using 7 workers (6/8) 
+✓ Generating static pages using 7 workers (8/8) in 905ms
+  Finalizing page optimization ...
+  Collecting build traces ...
+
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+├ ƒ /admin/departments
+├ ƒ /admin/import
+├ ƒ /admin/users
+├ ƒ /api/admin/excel/import
+├ ƒ /api/admin/excel/template
+├ ƒ /api/auth/[...nextauth]
+├ ƒ /api/notifications
+├ ƒ /dashboard
+├ ƒ /data-entry
+├ ○ /login
+├ ƒ /notifications
+├ ƒ /reports
+├ ƒ /scorecards
+├ ƒ /scorecards/[scorecardId]
+└ ○ /unauthorized
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+

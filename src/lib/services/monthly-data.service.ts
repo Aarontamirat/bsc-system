@@ -1,17 +1,17 @@
 import "server-only";
 
+import { lockScorecard } from "./scorecard-write";
 import { prisma } from "@/lib/prisma";
-import { UserRole, type UnitOfMeasure } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 import {
   FISCAL_MONTHS,
-  aggregateMonthlyActuals,
-  aggregateMonthlyPlans,
-  calculateActivityPerformance,
   getFiscalPeriod,
+  toDecimal,
   type FiscalMonthIndex,
 } from "@/lib/bsc-calculations";
+import { ALL_FISCAL_MONTH_INDEXES } from "@/lib/reporting";
 import type {
-  MonthlyPerspectiveDto,
+  MonthlyActivityDto,
   MonthlyValueInput,
   MonthlyWorkspaceDto,
   ScorecardOptionDto,
@@ -19,31 +19,24 @@ import type {
 import {
   ScorecardServiceError,
   type ScorecardActor,
-} from "@/lib/services/scorecard.service";
-
-const ALL_FISCAL_MONTH_INDEXES = FISCAL_MONTHS.map(
-  (month) => month.index,
-) as FiscalMonthIndex[];
-
-type ScorecardForWorkspace = NonNullable<
-  Awaited<ReturnType<typeof findScorecardForWorkspace>>
->;
+} from "@/lib/services/scorecard-errors";
+import {
+  assertCanEditDepartment,
+  canEditDepartment,
+  resolveDepartmentScope,
+  type DepartmentScope,
+} from "@/lib/department-scope";
+import {
+  evaluateScorecard,
+  loadScorecardsForEvaluation,
+  type LoadedScorecard,
+} from "@/lib/services/scorecard-evaluation";
+import { recordAudit } from "@/lib/services/review.service";
+import { initialMonthlyPlan } from "@/lib/monthly-plan-initialization";
+import { storedBscValue } from "@/lib/bsc-input";
 
 function formatFiscalYear(year: number): string {
   return `FY${year}/${year + 1}`;
-}
-
-function toNumber(value: unknown): number {
-  return Number(value);
-}
-
-function assertAdmin(actor: ScorecardActor): void {
-  if (actor.role !== UserRole.ADMIN) {
-    throw new ScorecardServiceError(
-      "Only administrators can modify monthly plans.",
-      "FORBIDDEN",
-    );
-  }
 }
 
 function assertMonthlyValue(input: MonthlyValueInput): void {
@@ -54,79 +47,41 @@ function assertMonthlyValue(input: MonthlyValueInput): void {
     );
   }
 
-  if (!Number.isInteger(input.monthIndex) || input.monthIndex < 0 || input.monthIndex > 11) {
+  if (
+    !Number.isInteger(input.monthIndex) ||
+    input.monthIndex < 0 ||
+    input.monthIndex > 11
+  ) {
     throw new ScorecardServiceError(
       "Fiscal month index must be an integer from 0 to 11.",
       "VALIDATION_ERROR",
     );
   }
 
-  if (!Number.isFinite(input.value) || input.value < 0) {
+  try {
+    storedBscValue(input.value, "Monthly value");
+  } catch (error) {
     throw new ScorecardServiceError(
-      "Monthly values must be non-negative finite numbers.",
+      error instanceof Error ? error.message : "Enter a valid monthly value.",
       "VALIDATION_ERROR",
     );
   }
 }
 
-function accessibleScorecardWhere(actor: ScorecardActor) {
-  return actor.canAdministerAllDepartments
-    ? {}
-    : {
-        departmentId: actor.departmentId,
-      };
-}
-
+/**
+ * Scorecards the actor may view through an explicit department grant.
+ */
 async function findScorecardForWorkspace(
-  actor: ScorecardActor,
+  scope: DepartmentScope,
   scorecardId: string,
-) {
-  const scorecard = await prisma.scorecard.findFirst({
-    where: {
-      id: scorecardId,
-      ...accessibleScorecardWhere(actor),
-    },
-    include: {
-      department: {
-        select: {
-          id: true,
-          name: true,
-        },
-      },
-      perspectives: {
-        orderBy: {
-          sortOrder: "asc",
-        },
-        include: {
-          objectives: {
-            orderBy: {
-              sortOrder: "asc",
-            },
-            include: {
-              activities: {
-                orderBy: {
-                  sortOrder: "asc",
-                },
-                include: {
-                  responsibleUnits: {
-                    include: {
-                      department: {
-                        select: {
-                          name: true,
-                        },
-                      },
-                    },
-                  },
-                  monthlyPlans: true,
-                  monthlyActuals: true,
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-  });
+  client: Prisma.TransactionClient = prisma,
+): Promise<LoadedScorecard> {
+  const scorecards = await loadScorecardsForEvaluation({
+    id: scorecardId,
+    departmentId: { in: scope.viewableDepartmentIds },
+  }, undefined, client);
+
+  const scorecard = scorecards[0];
 
   if (!scorecard) {
     throw new ScorecardServiceError("Scorecard not found.", "NOT_FOUND");
@@ -135,115 +90,71 @@ async function findScorecardForWorkspace(
   return scorecard;
 }
 
-function toScorecardOption(scorecard: {
-  id: string;
-  departmentId: string;
-  year: number;
-  department: {
-    name: string;
-  };
-}): ScorecardOptionDto {
+function toScorecardOption(
+  scorecard: Pick<
+    LoadedScorecard,
+    "id" | "departmentId" | "year" | "validatedAt" | "department"
+  >,
+  scope: DepartmentScope,
+): ScorecardOptionDto {
+  const ownership: ScorecardOptionDto["ownership"] = scope.isGlobalAdministrator
+    ? "GLOBAL"
+    : scorecard.departmentId === scope.homeDepartmentId
+      ? "OWN"
+      : "DESCENDANT";
+
   return {
     id: scorecard.id,
     departmentId: scorecard.departmentId,
     departmentName: scorecard.department.name,
     year: scorecard.year,
     label: `${scorecard.department.name} - ${formatFiscalYear(scorecard.year)}`,
+    validated: scorecard.validatedAt !== null,
+    ownership,
   };
 }
 
-function valuesByFiscalMonth(
-  values: { monthIndex: number; value: number }[],
-): number[] {
-  const result = Array.from({ length: 12 }, () => 0);
-
-  for (const point of values) {
-    if (point.monthIndex >= 0 && point.monthIndex <= 11) {
-      result[point.monthIndex] = point.value;
-    }
-  }
-
-  return result;
-}
-
-function getInitialPlanValue(
-  unitOfMeasure: UnitOfMeasure,
-  annualTarget: number,
-): number {
-  if (unitOfMeasure === "PERCENT") {
-    return annualTarget;
-  }
-
-  return annualTarget / 12;
-}
-
 function mapWorkspaceScorecard(
-  scorecard: ScorecardForWorkspace,
-): MonthlyPerspectiveDto[] {
-  return scorecard.perspectives.map((perspective) => ({
+  scorecard: LoadedScorecard,
+): MonthlyWorkspaceDto["perspectives"] {
+  const evaluated = evaluateScorecard(scorecard, ALL_FISCAL_MONTH_INDEXES);
+
+  return evaluated.perspectives.map((perspective) => ({
     id: perspective.id,
     name: perspective.name,
-    weight: toNumber(perspective.weight),
+    weight: perspective.weight,
     objectives: perspective.objectives.map((objective) => ({
       id: objective.id,
       name: objective.name,
-      weight: toNumber(objective.weight),
-      activities: objective.activities.map((activity) => {
-        const planAggregation = aggregateMonthlyPlans(
-          scorecard.year,
-          activity.unitOfMeasure,
-          activity.monthlyPlans,
-          ALL_FISCAL_MONTH_INDEXES,
-        );
-
-        const actualAggregation = aggregateMonthlyActuals(
-          scorecard.year,
-          activity.unitOfMeasure,
-          activity.monthlyActuals,
-          ALL_FISCAL_MONTH_INDEXES,
-        );
-
-        const performance = calculateActivityPerformance({
-          unitOfMeasure: activity.unitOfMeasure,
-          weight: activity.weight,
-          plan: planAggregation.value,
-          actual: actualAggregation.value,
-        });
-
-        const actualValues = activity.monthlyActuals.map((actual) => ({
-          monthIndex: FISCAL_MONTHS.find(
-            (month) => month.calendarMonth === actual.month,
-          )?.index ?? 0,
-          value: toNumber(actual.actualValue),
-        }));
-
-        return {
-          id: activity.id,
-          name: activity.name,
-          weight: toNumber(activity.weight),
-          unitOfMeasure: activity.unitOfMeasure,
-          annualTarget: toNumber(activity.annualTarget),
-          baseline: toNumber(activity.baseline),
-          remark: activity.remark,
-          responsibleUnits: activity.responsibleUnits.map(
-            (responsibleUnit) => responsibleUnit.department.name,
-          ),
-          plans: valuesByFiscalMonth(
-            activity.monthlyPlans.map((plan) => ({
-              monthIndex: plan.monthIndex,
-              value: toNumber(plan.plannedValue),
-            })),
-          ),
-          actuals: valuesByFiscalMonth(actualValues),
-          annualPlan: toNumber(planAggregation.value),
-          annualActual: toNumber(actualAggregation.value),
-          achievementPercent: performance.achievementPercent
-            ? toNumber(performance.achievementPercent)
-            : null,
-          weightedScore: toNumber(performance.weightedScore),
-          status: performance.status,
-        };
-      }),
+      weight: objective.weight,
+      activities: objective.activities.map<MonthlyActivityDto>((activity) => ({
+        id: activity.id,
+        name: activity.name,
+        weight: activity.weight,
+        unitOfMeasure: activity.unitOfMeasure,
+        direction: activity.direction,
+        targetMetricMode: activity.targetMetricMode,
+        actualComplete: activity.actualComplete,
+        planEntered: activity.planEntered,
+        annualTarget: activity.annualTarget,
+        baseline: activity.baseline,
+        remark: activity.remark,
+        responsibleUnits: activity.responsibleUnits,
+        plans: activity.plans,
+        actuals: activity.actuals,
+        plansExact: activity.plansExact,
+        actualsExact: activity.actualsExact,
+        annualTargetExact: activity.annualTargetExact,
+        baselineExact: activity.baselineExact,
+        annualPlanExact: activity.annualPlanExact,
+        annualActualExact: activity.annualActualExact,
+        actualEntered: activity.actualEntered,
+        annualPlan: activity.annualPlan,
+        annualActual: activity.annualActual,
+        achievementPercent: activity.achievementPercent,
+        weightedScore: activity.weightedScore,
+        status: activity.status,
+      })),
     })),
   }));
 }
@@ -252,12 +163,17 @@ export async function getMonthlyWorkspace(
   actor: ScorecardActor,
   scorecardId?: string,
 ): Promise<MonthlyWorkspaceDto> {
+  const scope = await resolveDepartmentScope(actor);
+
   const scorecards = await prisma.scorecard.findMany({
-    where: accessibleScorecardWhere(actor),
+    where: { departmentId: { in: scope.viewableDepartmentIds } },
     include: {
       department: {
         select: {
+          id: true,
           name: true,
+          parentId: true,
+          isActive: true,
         },
       },
     },
@@ -275,8 +191,62 @@ export async function getMonthlyWorkspace(
 
   const selectedId = scorecardId ?? scorecards[0]?.id;
   const selectedScorecard = selectedId
-    ? await findScorecardForWorkspace(actor, selectedId)
+    ? await findScorecardForWorkspace(scope, selectedId)
     : null;
+
+  const canEditSelected = selectedScorecard
+    ? canEditDepartment(scope, selectedScorecard.departmentId)
+    : false;
+
+  // Department members may manage draft plans; submitted/approved plans lock.
+  const plansLocked =
+    selectedScorecard !== null &&
+    (selectedScorecard.planStatus === "SUBMITTED" ||
+      selectedScorecard.planStatus === "APPROVED");
+
+  const canEditPlans =
+    canEditSelected && !plansLocked;
+  const canEditActuals = canEditSelected;
+  const canOverrideActuals = canEditSelected && scope.isGlobalAdministrator;
+
+  let readOnlyReason: string | null = null;
+
+  if (selectedScorecard && !canEditSelected) {
+    readOnlyReason =
+      "You have view access to this scorecard. An administrator can grant edit rights in department access settings.";
+  }
+
+  let planLockReason: string | null = null;
+
+  if (selectedScorecard) {
+    if (selectedScorecard.planStatus === "SUBMITTED") {
+      planLockReason =
+        "These monthly plans are awaiting review and are locked.";
+    } else if (selectedScorecard.planStatus === "APPROVED") {
+      planLockReason =
+        "These monthly plans have been approved and are locked. A company-wide administrator must reopen them.";
+    } else if (
+      selectedScorecard.status !== "APPROVED" &&
+      canEditPlans
+    ) {
+      planLockReason =
+        "You can save plans as a draft, but the scorecard structure must be approved before they can be submitted for review.";
+    }
+  }
+
+  const canSubmitPlans =
+    selectedScorecard !== null &&
+    canEditSelected &&
+    selectedScorecard.status === "APPROVED" &&
+    (selectedScorecard.planStatus === "DRAFT" ||
+      selectedScorecard.planStatus === "REJECTED") &&
+    selectedScorecard.perspectives.some((perspective) =>
+      perspective.objectives.some((objective) =>
+        objective.activities.some((activity) =>
+          activity.monthlyPlans.some((plan) => Number(plan.plannedValue) > 0),
+        ),
+      ),
+    );
 
   return {
     months: FISCAL_MONTHS.map((month) => ({
@@ -285,76 +255,122 @@ export async function getMonthlyWorkspace(
       shortName: month.shortName,
       longName: month.longName,
     })),
-    scorecards: scorecards.map(toScorecardOption),
+    scorecards: scorecards.map((scorecard) =>
+      toScorecardOption(scorecard, scope),
+    ),
     selectedScorecard: selectedScorecard
-      ? toScorecardOption(selectedScorecard)
+      ? toScorecardOption(selectedScorecard, scope)
       : null,
-    canEditPlans: actor.role === UserRole.ADMIN,
-    canEditActuals: true,
+    canEditPlans,
+    canEditActuals,
+    canOverrideActuals,
+    structureStatus: selectedScorecard?.status ?? "DRAFT",
+    planStatus: selectedScorecard?.planStatus ?? "DRAFT",
+    planReviewComment: selectedScorecard?.planReviewComment ?? null,
+    canSubmitPlans,
+    planLockReason,
+    readOnlyReason,
     perspectives: selectedScorecard
       ? mapWorkspaceScorecard(selectedScorecard)
       : [],
   };
 }
 
+async function getWritableScorecard(
+  actor: ScorecardActor,
+  scorecardId: string,
+  client: Prisma.TransactionClient = prisma,
+): Promise<{ scorecard: LoadedScorecard; scope: DepartmentScope }> {
+  const scope = await resolveDepartmentScope(actor);
+  const scorecard = await findScorecardForWorkspace(scope, scorecardId, client);
+
+  assertCanEditDepartment(scope, scorecard.departmentId);
+
+  return { scorecard, scope };
+}
+
+/**
+ * Monthly plans obey the same review lock as the structure: a submission that
+ * is awaiting review or approved is frozen until the workflow reopens it.
+ * Actuals are deliberately *not* covered — reporting performance does not stop
+ * because a plan is with a reviewer.
+ */
+function assertPlansEditable(scorecard: LoadedScorecard): void {
+  if (scorecard.planStatus === "SUBMITTED") {
+    throw new ScorecardServiceError(
+      "These monthly plans are awaiting review and cannot be changed.",
+      "CONFLICT",
+    );
+  }
+
+  if (scorecard.planStatus === "APPROVED") {
+    throw new ScorecardServiceError(
+      "These monthly plans have been approved and are locked. A company-wide administrator must reopen them before they can change.",
+      "CONFLICT",
+    );
+  }
+}
+
+/**
+ * Initialize missing draft plans for users and administrators of the owner.
+ */
 export async function initializeMonthlyPlans(
   actor: ScorecardActor,
   scorecardId: string,
 ): Promise<{ created: number }> {
-  assertAdmin(actor);
+  return prisma.$transaction(async (tx) => {
+    await lockScorecard(tx, scorecardId);
+    const { scorecard } = await getWritableScorecard(actor, scorecardId, tx);
+    assertPlansEditable(scorecard);
 
-  const scorecard = await findScorecardForWorkspace(actor, scorecardId);
+    const activities = scorecard.perspectives.flatMap((perspective) =>
+      perspective.objectives.flatMap((objective) => objective.activities),
+    );
+    const records = activities.flatMap((activity) =>
+      FISCAL_MONTHS.map((month) => ({
+        scorecardId: scorecard.id,
+        activityId: activity.id,
+        year: scorecard.year,
+        monthIndex: month.index,
+        plannedValue: initialMonthlyPlan(
+          activity.unitOfMeasure,
+          activity.annualTarget,
+          activity.targetMetricMode,
+          month.index,
+        ),
+        createdByUserId: actor.userId,
+        updatedByUserId: actor.userId,
+      })),
+    );
 
-  const activities = scorecard.perspectives.flatMap((perspective) =>
-    perspective.objectives.flatMap((objective) => objective.activities),
-  );
-
-  const records = activities.flatMap((activity) =>
-    FISCAL_MONTHS.map((month) => ({
-      scorecardId: scorecard.id,
-      activityId: activity.id,
-      year: scorecard.year,
-      monthIndex: month.index,
-      plannedValue: getInitialPlanValue(
-        activity.unitOfMeasure,
-        toNumber(activity.annualTarget),
-      ),
-      createdByUserId: actor.userId,
-      updatedByUserId: actor.userId,
-    })),
-  );
-
-  if (records.length === 0) {
-    return {
-      created: 0,
-    };
-  }
-
-  const result = await prisma.monthlyPlan.createMany({
-    data: records,
-    skipDuplicates: true,
-  });
-
-  return {
-    created: result.count,
-  };
+    if (!records.length) return { created: 0 };
+    const created = await tx.monthlyPlan.createMany({
+      data: records,
+      skipDuplicates: true,
+    });
+    return { created: created.count };
+  }, { timeout: 30000 });
 }
 
-async function getActivityIdsForScorecard(scorecardId: string): Promise<Set<string>> {
-  const activities = await prisma.activity.findMany({
-    where: {
-      objective: {
-        perspective: {
-          scorecardId,
-        },
-      },
-    },
-    select: {
-      id: true,
-    },
-  });
+function activityIdsForScorecard(scorecard: LoadedScorecard): Set<string> {
+  return new Set(scorecard.perspectives.flatMap((perspective) =>
+    perspective.objectives.flatMap((objective) =>
+      objective.activities.map((activity) => activity.id),
+    ),
+  ));
+}
 
-  return new Set(activities.map((activity) => activity.id));
+function assertMonthlyBatch(values: MonthlyValueInput[]): void {
+  const uniquePairs = new Set(values.map((value) =>
+    `${value.activityId}:${value.monthIndex}`,
+  ));
+  if (uniquePairs.size !== values.length) {
+    throw new ScorecardServiceError(
+      "A batch cannot contain duplicate activity/month pairs.",
+      "VALIDATION_ERROR",
+    );
+  }
+  values.forEach(assertMonthlyValue);
 }
 
 function assertActivitiesBelongToScorecard(
@@ -376,17 +392,17 @@ export async function saveMonthlyPlans(
   scorecardId: string,
   values: MonthlyValueInput[],
 ): Promise<{ saved: number }> {
-  assertAdmin(actor);
+  assertMonthlyBatch(values);
 
-  const scorecard = await findScorecardForWorkspace(actor, scorecardId);
-  const activityIds = await getActivityIdsForScorecard(scorecard.id);
+  return prisma.$transaction(async (tx) => {
+    // Serialize with structure changes, submissions and identity changes.
+    await lockScorecard(tx, scorecardId);
+    const { scorecard } = await getWritableScorecard(actor, scorecardId, tx);
+    assertPlansEditable(scorecard);
+    assertActivitiesBelongToScorecard(values, activityIdsForScorecard(scorecard));
 
-  values.forEach(assertMonthlyValue);
-  assertActivitiesBelongToScorecard(values, activityIds);
-
-  await prisma.$transaction(
-    values.map((value) =>
-      prisma.monthlyPlan.upsert({
+    for (const value of values) {
+      await tx.monthlyPlan.upsert({
         where: {
           scorecardId_activityId_year_monthIndex: {
             scorecardId: scorecard.id,
@@ -408,57 +424,169 @@ export async function saveMonthlyPlans(
           plannedValue: value.value,
           updatedByUserId: actor.userId,
         },
-      }),
-    ),
-  );
-
-  return {
-    saved: values.length,
-  };
+      });
+    }
+    return { saved: values.length };
+  }, { timeout: 30000 });
 }
 
+export type SaveActualsResult = {
+  saved: number;
+  /** Activity/month pairs a global administrator explicitly corrected. */
+  corrected: number;
+  /** Pairs deliberately left untouched because a value was already recorded. */
+  skipped: Array<{ activityId: string; monthIndex: number }>;
+};
+
+export type SaveActualsOptions = {
+  /**
+   * How an actual that is already recorded is treated.
+   *
+   *  - `REJECT` (default for all accounts): refuse the whole save and name the
+   *    locked fields.
+   *  - `CORRECT` (explicit global administrator correction): replace it, with an audit
+   *    entry naming the previous and new values.
+   *  - `SKIP` (used by the importer): leave it untouched and report it, even
+   *    for an administrator. An import never silently replaces recorded data.
+   */
+  onExisting?: "REJECT" | "CORRECT" | "SKIP";
+};
+
+/**
+ * One-time entry for users and department administrators. A recorded zero also
+ * locks the field. Only a global administrator may explicitly correct a value.
+ * Reads, inserts and correction audit entries share the scorecard write lock,
+ * so concurrent saves cannot overwrite results or report stale previous values.
+ */
 export async function saveMonthlyActuals(
   actor: ScorecardActor,
   scorecardId: string,
   values: MonthlyValueInput[],
-): Promise<{ saved: number }> {
-  const scorecard = await findScorecardForWorkspace(actor, scorecardId);
-  const activityIds = await getActivityIdsForScorecard(scorecard.id);
+  options: SaveActualsOptions = {},
+): Promise<SaveActualsResult> {
+  assertMonthlyBatch(values);
+  const mode = options.onExisting ?? "REJECT";
 
-  values.forEach(assertMonthlyValue);
-  assertActivitiesBelongToScorecard(values, activityIds);
+  return prisma.$transaction(async (tx) => {
+    await lockScorecard(tx, scorecardId);
+    const { scorecard, scope } = await getWritableScorecard(actor, scorecardId, tx);
+    assertActivitiesBelongToScorecard(values, activityIdsForScorecard(scorecard));
 
-  await prisma.$transaction(
-    values.map((value) => {
+    if (mode === "CORRECT" && !scope.isGlobalAdministrator) {
+      throw new ScorecardServiceError(
+        "You do not have permission to correct a recorded actual.",
+        "FORBIDDEN",
+      );
+    }
+    if (!values.length) return { saved: 0, corrected: 0, skipped: [] };
+
+    const targets = values.map((value) => {
       const period = getFiscalPeriod(scorecard.year, value.monthIndex);
+      return {
+        value,
+        year: period.calendarYear,
+        month: period.calendarMonth,
+        monthLabel: period.longName,
+        key: `${value.activityId}:${period.calendarYear}:${period.calendarMonth}`,
+      };
+    });
+    const existing = await tx.monthlyActual.findMany({
+      where: {
+        scorecardId: scorecard.id,
+        OR: targets.map((target) => ({
+          activityId: target.value.activityId,
+          year: target.year,
+          month: target.month,
+        })),
+      },
+      select: { activityId: true, year: true, month: true, actualValue: true },
+    });
+    const existingValues = new Map(existing.map((record) => [
+      `${record.activityId}:${record.year}:${record.month}`,
+      record.actualValue.toString(),
+    ]));
+    const existingTargets = targets.filter((target) => existingValues.has(target.key));
+    const newTargets = targets.filter((target) => !existingValues.has(target.key));
 
-      return prisma.monthlyActual.upsert({
-        where: {
-          scorecardId_activityId_year_month: {
-            scorecardId: scorecard.id,
-            activityId: value.activityId,
-            year: period.calendarYear,
-            month: period.calendarMonth,
-          },
-        },
-        create: {
+    if (existingTargets.length && mode === "REJECT") {
+      const description = existingTargets.slice(0, 5)
+        .map((target) => target.monthLabel).join(", ");
+      const more = existingTargets.length > 5
+        ? ` and ${existingTargets.length - 5} more` : "";
+      throw new ScorecardServiceError(
+        `Actuals are already recorded and locked for ${description}${more}. Each activity's monthly actual can only be entered once.`,
+        "VALIDATION_ERROR",
+      );
+    }
+
+    for (const target of newTargets) {
+      await tx.monthlyActual.create({
+        data: {
           scorecardId: scorecard.id,
-          activityId: value.activityId,
-          year: period.calendarYear,
-          month: period.calendarMonth,
-          actualValue: value.value,
+          activityId: target.value.activityId,
+          year: target.year,
+          month: target.month,
+          actualValue: target.value.value,
           createdByUserId: actor.userId,
           updatedByUserId: actor.userId,
         },
-        update: {
-          actualValue: value.value,
-          updatedByUserId: actor.userId,
-        },
       });
-    }),
-  );
+    }
 
-  return {
-    saved: values.length,
-  };
+    let corrected = 0;
+    if (mode === "CORRECT") {
+      const actorName = (await tx.user.findUnique({
+        where: { id: actor.userId },
+        select: { username: true },
+      }))?.username ?? null;
+      for (const target of existingTargets) {
+        const previousValue = existingValues.get(target.key)!;
+        if (toDecimal(previousValue).eq(toDecimal(target.value.value))) continue;
+
+        await tx.monthlyActual.update({
+          where: {
+            scorecardId_activityId_year_month: {
+              scorecardId: scorecard.id,
+              activityId: target.value.activityId,
+              year: target.year,
+              month: target.month,
+            },
+          },
+          data: {
+            actualValue: target.value.value,
+            updatedByUserId: actor.userId,
+          },
+        });
+        await recordAudit(tx, {
+          actor,
+          actorName,
+          action: "ACTUAL_CORRECTED",
+          entityType: "MonthlyActual",
+          entityId: target.key,
+          details: {
+            scorecardId: scorecard.id,
+            activityId: target.value.activityId,
+            year: target.year,
+            month: target.month,
+            monthLabel: target.monthLabel,
+            previousValue,
+            newValue: toDecimal(target.value.value).toString(),
+          },
+        });
+        corrected++;
+      }
+    }
+
+    return {
+      saved: newTargets.length + (mode === "CORRECT" ? existingTargets.length : 0),
+      corrected,
+      skipped: mode === "SKIP" ? existingTargets.map((target) => ({
+        activityId: target.value.activityId,
+        monthIndex: target.value.monthIndex,
+      })) : [],
+    };
+  }, { timeout: 30000 });
 }
+
+/** Fiscal month indexes, exported for callers building their own period lists. */
+export type { FiscalMonthIndex };

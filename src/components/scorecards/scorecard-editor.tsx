@@ -1,4 +1,5 @@
 "use client";
+import { TARGET_METRIC_MODES, TARGET_METRIC_DEFINITIONS, type TargetMetricMode } from "@/lib/target-metric";
 
 import { useMemo, useState } from "react";
 import {
@@ -21,7 +22,17 @@ import { useRouter } from "next/navigation";
 import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { bscValueError } from "@/lib/bsc-input";
+import { isFinalWeightTotalValid, isDraftWeightTotalValid } from "@/lib/bsc-calculations";
 import { toast } from "sonner";
+
+import type { UnitOfMeasure as UnitOfMeasureEnum } from "@/generated/prisma/client";
+import { UNIT_OF_MEASURE_VALUES, UNIT_OPTIONS } from "@/lib/units";
+import {
+  MEASUREMENT_DIRECTIONS,
+  MEASUREMENT_DIRECTION_DEFINITIONS,
+  type MeasurementDirection,
+} from "@/lib/measurement";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,7 +56,7 @@ import {
   validateScorecardAction,
 } from "@/app/actions/scorecard";
 
-type UnitOfMeasure = "PERCENT" | "COUNT" | "NUMBER" | "MINUTE" | "HOUR";
+type UnitOfMeasure = UnitOfMeasureEnum;
 
 type ActivityNode = {
   id: string;
@@ -53,11 +64,16 @@ type ActivityNode = {
   name: string;
   weight: number;
   unitOfMeasure: UnitOfMeasure;
+  direction: MeasurementDirection;
+  targetMetricMode: TargetMetricMode;
   annualTarget: number;
   baseline: number;
+  annualTargetExact?: string;
+  baselineExact?: string;
   remark: string | null;
   sortOrder: number;
   responsibleDepartmentIds: string[];
+  responsibleUnitLabels?: string[];
   responsibleUnits: Array<{
     id: string;
     name: string;
@@ -96,7 +112,11 @@ type DepartmentOption = {
 interface ScorecardEditorProps {
   data: ScorecardEditorData;
   departments: DepartmentOption[];
+  /** Whether the signed-in user may change this structure right now. */
   canEdit: boolean;
+  canDelete?: boolean;
+  /** Whether the structure has already passed validation (and is locked). */
+  structureValidated: boolean;
 }
 
 type EditorTarget =
@@ -128,7 +148,7 @@ const perspectiveSchema = z.object({
   weight: z
     .number()
     .gt(0, "Weight must be greater than 0.")
-    .lte(100, "Weight cannot exceed 100."),
+    .lte(100, "Weight cannot exceed 100.").refine(value => !bscValueError(value, "Weight"), "Weight must have no more than 4 decimal places."),
 });
 
 const objectiveSchema = z.object({
@@ -140,7 +160,7 @@ const objectiveSchema = z.object({
   weight: z
     .number()
     .gt(0, "Weight must be greater than 0.")
-    .lte(100, "Weight cannot exceed 100."),
+    .lte(100, "Weight cannot exceed 100.").refine(value => !bscValueError(value, "Weight"), "Weight must have no more than 4 decimal places."),
 });
 
 const activitySchema = z.object({
@@ -153,24 +173,27 @@ const activitySchema = z.object({
   weight: z
     .number()
     .gt(0, "Weight must be greater than 0.")
-    .lte(100, "Weight cannot exceed 100."),
+    .lte(100, "Weight cannot exceed 100.").refine(value => !bscValueError(value, "Weight"), "Weight must have no more than 4 decimal places."),
 
-  unitOfMeasure: z.enum(["PERCENT", "COUNT", "NUMBER", "MINUTE", "HOUR"]),
+  unitOfMeasure: z.enum(UNIT_OF_MEASURE_VALUES),
 
-  annualTarget: z
-    .number()
-    .finite("Annual target must be a valid number.")
-    .gte(0, "Annual target cannot be negative."),
+  direction: z.enum(MEASUREMENT_DIRECTIONS),
+  targetMetricMode: z.enum(TARGET_METRIC_MODES),
 
-  baseline: z
-    .number()
-    .finite("Baseline must be a valid number.")
-    .gte(0, "Baseline cannot be negative."),
+  annualTarget: z.string().superRefine((value, context) => {
+    const message = bscValueError(value, "Annual target");
+    if (message) context.addIssue({ code: "custom", message });
+  }),
+  baseline: z.string().superRefine((value, context) => {
+    const message = bscValueError(value, "Baseline");
+    if (message) context.addIssue({ code: "custom", message });
+  }),
 
   remark: z.string().max(500, "Maximum 500 characters.").optional(),
-  responsibleDepartmentIds: z
-    .array(z.string().uuid())
-    .min(1, "Select at least one responsible unit."),
+  responsibleDepartmentIds: z.array(z.string().uuid()),
+  responsibleUnitLabels: z.string().max(2000),
+}).refine((value) => value.responsibleDepartmentIds.length > 0 || value.responsibleUnitLabels.split(";").some((label) => label.trim()), {
+  path: ["responsibleDepartmentIds"], message: "Select a department or enter a responsible unit label.",
 });
 
 type PerspectiveFormValues = z.infer<typeof perspectiveSchema>;
@@ -186,16 +209,16 @@ function roundWeight(value: number) {
 }
 
 function getWeightStatus(total: number) {
-  const normalized = roundWeight(total);
+  const normalized = total;
 
-  if (normalized > 100) {
+  if (!isDraftWeightTotalValid(normalized)) {
     return {
       label: "Over 100%",
       state: "overflow" as const,
     };
   }
 
-  if (normalized === 100) {
+  if (isFinalWeightTotalValid(normalized)) {
     return {
       label: "Complete",
       state: "complete" as const,
@@ -210,7 +233,7 @@ function getWeightStatus(total: number) {
   }
 
   return {
-    label: `${roundWeight(100 - normalized)}% remaining`,
+    label: `${Number((100 - normalized).toFixed(4))}% remaining`,
     state: "incomplete" as const,
   };
 }
@@ -386,7 +409,7 @@ function PerspectiveForm({
             type="number"
             min="0.01"
             max="100"
-            step="0.01"
+            step="0.0001"
             {...form.register("weight", { valueAsNumber: true })}
           />
 
@@ -487,7 +510,7 @@ function ObjectiveForm({
             type="number"
             min="0.01"
             max="100"
-            step="0.01"
+            step="0.0001"
             {...form.register("weight", { valueAsNumber: true })}
           />
 
@@ -532,12 +555,17 @@ function ActivityForm({
       name: activity?.name ?? "",
       weight: activity?.weight ?? 0,
       unitOfMeasure: activity?.unitOfMeasure ?? "PERCENT",
-      annualTarget: activity?.annualTarget ?? 0,
-      baseline: activity?.baseline ?? 0,
+      direction: activity?.direction ?? "HIGHER_IS_BETTER",
+      targetMetricMode: activity?.targetMetricMode ?? "PERIODIC",
+      annualTarget: activity?.annualTargetExact ?? String(activity?.annualTarget ?? 0),
+      baseline: activity?.baselineExact ?? String(activity?.baseline ?? 0),
       remark: activity?.remark ?? "",
       responsibleDepartmentIds: activity?.responsibleDepartmentIds ?? [],
+      responsibleUnitLabels: activity?.responsibleUnitLabels?.join("; ") ?? "",
     },
   });
+
+  const targetMetricMode = useWatch({ control: form.control, name: "targetMetricMode" });
 
   const responsibleDepartmentIds = useWatch({
     control: form.control,
@@ -553,10 +581,13 @@ function ActivityForm({
         name: values.name,
         weight: values.weight,
         unitOfMeasure: values.unitOfMeasure,
+        direction: values.direction,
+        targetMetricMode: values.targetMetricMode,
         annualTarget: values.annualTarget,
         baseline: values.baseline,
         remark: values.remark ?? "",
         responsibleDepartmentIds: values.responsibleDepartmentIds,
+        responsibleUnitLabels: values.responsibleUnitLabels.split(";").map((label) => label.trim()).filter(Boolean),
       };
 
       const result = editing
@@ -615,7 +646,7 @@ function ActivityForm({
             type="number"
             min="0.01"
             max="100"
-            step="0.01"
+            step="0.0001"
             {...form.register("weight", { valueAsNumber: true })}
           />
 
@@ -629,28 +660,27 @@ function ActivityForm({
             id="activity-unit"
             className="mt-2 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
             {...form.register("unitOfMeasure")}>
-            <option value="PERCENT">%</option>
-            <option value="COUNT">Count</option>
-            <option value="NUMBER">Number</option>
-            <option value="MINUTE">Minute</option>
-            <option value="HOUR">Hour</option>
+            {UNIT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
           </select>
 
           <FieldError message={form.formState.errors.unitOfMeasure?.message} />
         </div>
       </div>
 
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+      <div className="mt-4 grid gap-4 sm:grid-cols-3">
         <div>
           <Label htmlFor="activity-target">Annual target</Label>
 
           <Input
             id="activity-target"
             className="mt-2"
-            type="number"
-            min="0"
-            step="0.01"
-            {...form.register("annualTarget", { valueAsNumber: true })}
+            type="text"
+            inputMode="decimal"
+            {...form.register("annualTarget")}
           />
 
           <FieldError message={form.formState.errors.annualTarget?.message} />
@@ -662,14 +692,45 @@ function ActivityForm({
           <Input
             id="activity-baseline"
             className="mt-2"
-            type="number"
-            min="0"
-            step="0.01"
-            {...form.register("baseline", { valueAsNumber: true })}
+            type="text"
+            inputMode="decimal"
+            {...form.register("baseline")}
           />
 
           <FieldError message={form.formState.errors.baseline?.message} />
         </div>
+
+        <div>
+          <Label htmlFor="activity-direction">Direction</Label>
+
+          <select
+            id="activity-direction"
+            className="mt-2 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            {...form.register("direction")}>
+            {MEASUREMENT_DIRECTIONS.map((direction) => (
+              <option key={direction} value={direction}>
+                {MEASUREMENT_DIRECTION_DEFINITIONS[direction].label}
+              </option>
+            ))}
+          </select>
+
+          <p className="mt-1 text-xs text-slate-500">
+            {MEASUREMENT_DIRECTION_DEFINITIONS.HIGHER_IS_BETTER.symbol} higher
+            is better · {MEASUREMENT_DIRECTION_DEFINITIONS.LOWER_IS_BETTER.symbol}{" "}
+            lower is better
+          </p>
+
+          <FieldError message={form.formState.errors.direction?.message} />
+        </div>
+      </div>
+
+      <div className="mt-4">
+        <Label htmlFor="activity-target-method">Target metric method</Label>
+        <select id="activity-target-method" className="mt-2 h-10 w-full rounded-md border border-input bg-background px-3 text-sm" {...form.register("targetMetricMode")}>
+          {TARGET_METRIC_MODES.map((mode) => <option key={mode} value={mode}>{TARGET_METRIC_DEFINITIONS[mode].label}</option>)}
+        </select>
+        <p className="mt-2 text-xs text-muted-foreground">{TARGET_METRIC_DEFINITIONS[targetMetricMode].description} Set this before saving monthly data.</p>
+        <FieldError message={form.formState.errors.targetMetricMode?.message} />
       </div>
 
       <div className="mt-4">
@@ -717,9 +778,11 @@ function ActivityForm({
             );
           })}
         </div>
-        <FieldError
-          message={form.formState.errors.responsibleDepartmentIds?.message}
-        />
+        <Label htmlFor="responsible-unit-labels" className="mt-3 block">Additional responsible units</Label>
+        <Input id="responsible-unit-labels" className="mt-2" placeholder="Names separated by semicolons" {...form.register("responsibleUnitLabels")} />
+        <p className="mt-1 text-xs text-muted-foreground">Names are preserved as written. Select departments above to link official units.</p>
+        <FieldError message={form.formState.errors.responsibleUnitLabels?.message} />
+        <FieldError message={form.formState.errors.responsibleDepartmentIds?.message} />
       </fieldset>
 
       <div className="mt-4">
@@ -737,6 +800,8 @@ export function ScorecardEditor({
   data,
   departments,
   canEdit,
+  canDelete = false,
+  structureValidated,
 }: ScorecardEditorProps) {
   const router = useRouter();
 
@@ -782,7 +847,7 @@ export function ScorecardEditor({
   const scorecardReady = useMemo(() => {
     if (
       data.perspectives.length === 0 ||
-      roundWeight(perspectiveTotal) !== 100
+      !isFinalWeightTotalValid(perspectiveTotal)
     ) {
       return false;
     }
@@ -790,7 +855,7 @@ export function ScorecardEditor({
     for (const perspective of data.perspectives) {
       if (
         perspective.objectives.length === 0 ||
-        roundWeight(objectiveTotals.get(perspective.id) ?? 0) !== 100
+        !isFinalWeightTotalValid(objectiveTotals.get(perspective.id) ?? 0)
       ) {
         return false;
       }
@@ -798,7 +863,7 @@ export function ScorecardEditor({
       for (const objective of perspective.objectives) {
         if (
           objective.activities.length === 0 ||
-          roundWeight(activityTotals.get(objective.id) ?? 0) !== 100
+          !isFinalWeightTotalValid(activityTotals.get(objective.id) ?? 0)
         ) {
           return false;
         }
@@ -958,6 +1023,20 @@ export function ScorecardEditor({
                     Fiscal Year {data.year}/{data.year + 1}
                   </Badge>
 
+                  {structureValidated ? (
+                    <Badge
+                      variant="outline"
+                      className="border-emerald-400/40 bg-emerald-400/10 text-emerald-200">
+                      Weights verified
+                    </Badge>
+                  ) : (
+                    <Badge
+                      variant="outline"
+                      className="border-amber-300/40 bg-amber-300/10 text-amber-100">
+                      Draft
+                    </Badge>
+                  )}
+
                   {!canEdit && (
                     <Badge
                       variant="outline"
@@ -978,6 +1057,29 @@ export function ScorecardEditor({
                   </span>
                   .
                 </p>
+
+                {!canEdit ? (
+                  <p className="mt-3 max-w-2xl rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs leading-5 text-slate-300">
+                    This structure is locked for review or belongs to another
+                    department. Users and administrators of the owning department
+                    can revise drafts and returned submissions. Open{" "}
+                    <span className="font-semibold text-white">
+                      Data entry
+                    </span>
+                    .
+                  </p>
+                ) : structureValidated ? (
+                  <p className="mt-3 max-w-2xl rounded-2xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-3 text-xs leading-5 text-emerald-100">
+                    This scorecard has passed validation. Editing its structure
+                    now returns it to draft, so it must be validated again
+                    before the structure is trusted for scoring.
+                  </p>
+                ) : (
+                  <p className="mt-3 max-w-2xl rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs leading-5 text-slate-300">
+                    Build and verify this draft, then submit it to the nearest
+                    parent department. It becomes ready only after approval.
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-(--background)/5 p-3">
@@ -1521,6 +1623,29 @@ export function ScorecardEditor({
                                                                   activity.unitOfMeasure
                                                                 }
                                                               </Badge>
+                                                              <Badge variant="outline" title={TARGET_METRIC_DEFINITIONS[activity.targetMetricMode].description}>{TARGET_METRIC_DEFINITIONS[activity.targetMetricMode].label}</Badge>
+
+                                                              <Badge
+                                                                variant="outline"
+                                                                title={
+                                                                  MEASUREMENT_DIRECTION_DEFINITIONS[
+                                                                    activity
+                                                                      .direction
+                                                                  ].description
+                                                                }>
+                                                                {
+                                                                  MEASUREMENT_DIRECTION_DEFINITIONS[
+                                                                    activity
+                                                                      .direction
+                                                                  ].symbol
+                                                                }{" "}
+                                                                {
+                                                                  MEASUREMENT_DIRECTION_DEFINITIONS[
+                                                                    activity
+                                                                      .direction
+                                                                  ].shortLabel
+                                                                }
+                                                              </Badge>
 
                                                               <span>
                                                                 Target:{" "}
@@ -1714,21 +1839,25 @@ export function ScorecardEditor({
                 </div>
               </div>
 
-              <Button
-                type="button"
-                variant={scorecardReady ? "default" : "outline"}
-                disabled={validationPending}
-                onClick={validateStructure}>
-                {validationPending ? (
-                  "Validating..."
-                ) : (
-                  <>
-                    <Check className="mr-2 h-4 w-4" />
-                    Validate scorecard
-                  </>
-                )}
-              </Button>
+              {/* Validation locks the structure, which is an administrative
+                  act, so a read-only viewer is not offered it at all. */}
               {canEdit ? (
+                <Button
+                  type="button"
+                  variant={scorecardReady ? "default" : "outline"}
+                  disabled={validationPending}
+                  onClick={validateStructure}>
+                  {validationPending ? (
+                    "Validating..."
+                  ) : (
+                    <>
+                      <Check className="mr-2 h-4 w-4" />
+                      Validate scorecard
+                    </>
+                  )}
+                </Button>
+              ) : null}
+              {canEdit && canDelete ? (
                 <Button
                   type="button"
                   variant="destructive"

@@ -1,0 +1,10 @@
+import "dotenv/config";
+import { Pool } from "pg";
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const r = await pool.query("select (select count(*) from departments) d, (select count(*) from users) u, (select count(*) from scorecards) s, (select count(*) from perspectives) p, (select count(*) from objectives) o, (select count(*) from activities) a, (select count(*) from monthly_plans) mp, (select count(*) from monthly_actuals) ma");
+console.log(JSON.stringify(r.rows));
+const d = await pool.query("select id, name, \"isActive\" from departments order by name");
+console.log("DEPTS " + JSON.stringify(d.rows));
+const u = await pool.query('select username, role, "departmentId" from users');
+console.log("USERS " + JSON.stringify(u.rows));
+await pool.end();

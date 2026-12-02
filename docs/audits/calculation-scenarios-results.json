@@ -1,0 +1,39 @@
+{
+  "seed": 20261106,
+  "units": [
+    "PERCENT",
+    "COUNT",
+    "NUMBER",
+    "MINUTE",
+    "HOUR",
+    "ETB"
+  ],
+  "methods": [
+    "PERIODIC",
+    "CUMULATIVE_YTD",
+    "CUMULATIVE_DELTA"
+  ],
+  "directions": 2,
+  "periodRanges": 78,
+  "patterns": [
+    "complete",
+    "missing-first",
+    "missing-end",
+    "all-missing",
+    "zero-actuals",
+    "no-plan",
+    "sparse",
+    "unplanned-actuals",
+    "overachievement",
+    "unequal",
+    "smallest",
+    "largest"
+  ],
+  "matrixCases": 33696,
+  "randomizedHierarchies": 1800,
+  "cases": 36737,
+  "failures": 0,
+  "samples": [],
+  "elapsedMs": 2820,
+  "oracle": "Independent BigInt rational arithmetic"
+}

@@ -9,9 +9,11 @@ import {
   initializeMonthlyPlans,
   saveMonthlyActuals,
   saveMonthlyPlans,
+  type SaveActualsResult,
 } from "@/lib/services/monthly-data.service";
 import { ScorecardServiceError } from "@/lib/services/scorecard.service";
 import type { MonthlyWorkspaceDto } from "@/lib/monthly-data-types";
+import { bscValueError } from "@/lib/bsc-input";
 
 type ActionResult<T> =
   | {
@@ -27,7 +29,10 @@ type ActionResult<T> =
 const monthlyValueSchema = z.object({
   activityId: z.string().min(1),
   monthIndex: z.number().int().min(0).max(11),
-  value: z.number().finite().min(0),
+  value: z.union([z.number(), z.string()]).superRefine((value, context) => {
+    const message = bscValueError(value, "Monthly value");
+    if (message) context.addIssue({ code: "custom", message });
+  }),
 });
 
 const saveMonthlyValuesSchema = z.object({
@@ -121,7 +126,7 @@ export async function saveMonthlyPlansAction(
 
 export async function saveMonthlyActualsAction(
   input: z.input<typeof saveMonthlyValuesSchema>,
-): Promise<ActionResult<{ saved: number }>> {
+): Promise<ActionResult<SaveActualsResult>> {
   try {
     const actor = await getScorecardActor();
     const parsed = saveMonthlyValuesSchema.parse(input);
@@ -129,6 +134,7 @@ export async function saveMonthlyActualsAction(
       actor,
       parsed.scorecardId,
       parsed.values,
+      { onExisting: actor.canAdministerAllDepartments ? "CORRECT" : "REJECT" },
     );
 
     revalidatePath("/data-entry");
@@ -138,7 +144,14 @@ export async function saveMonthlyActualsAction(
     return {
       success: true,
       data,
-      message: `Saved ${data.saved} monthly actual values.`,
+      message:
+        data.corrected > 0
+          ? `Recorded ${data.saved} monthly actual values, including ${data.corrected} administrative ${
+              data.corrected === 1 ? "correction" : "corrections"
+            } to values that were already saved.`
+          : `Saved ${data.saved} monthly actual ${
+              data.saved === 1 ? "value" : "values"
+            }. These fields are now locked.`,
     };
   } catch (error) {
     return {

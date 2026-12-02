@@ -1,0 +1,9 @@
+{
+  "cases": 1354,
+  "failures": 0,
+  "samples": [],
+  "seed": 746625,
+  "randomizedStoredPreviewOracleComparisons": 1200,
+  "initializedCases": 126,
+  "oracle": "Independent BigInt rational arithmetic"
+}

@@ -1,17 +1,7 @@
-import React, { Fragment } from "react";
-import { PageHeader } from "@/components/page-header";
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ReportExportButtons } from "@/components/reports/report-export-buttons";
+import { Fragment, type ReactElement } from "react";
 import {
-  aggregateFiscalMonthValues,
-  calculateActivityPerformance,
-  calculateScorecard,
-  type FiscalMonthIndex,
-} from "@/lib/bsc-calculations";
-import { getScorecardActorOrRedirect } from "@/lib/scorecard-actor";
-import { getMonthlyWorkspace } from "@/lib/services/monthly-data.service";
-import {
+  ArrowDownRight,
+  ArrowUpRight,
   Award,
   Calendar,
   CheckCircle2,
@@ -20,81 +10,229 @@ import {
   Target,
 } from "lucide-react";
 
+import { PageHeader } from "@/components/page-header";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ReportExportButtons } from "@/components/reports/report-export-buttons";
+import { ReportOptionsPanel } from "@/components/reports/report-options-panel";
+import { getScorecardActorOrRedirect } from "@/lib/scorecard-actor";
+import { getConsolidatedReport } from "@/lib/services/report.service";
+import { reportCellText } from "@/lib/report-cells";
+import {
+  REPORT_COLUMNS,
+  type ReportColumnKey,
+} from "@/lib/report-columns";
+import { FISCAL_MONTHS, type PerformanceStatus } from "@/lib/bsc-calculations";
+import { measurementDirectionLabel } from "@/lib/measurement";
+import { REVIEW_STATUS_DEFINITIONS, reviewStatusLabel } from "@/lib/review";
+import type { ReviewStatus } from "@/generated/prisma/client";
+import { formatUnitValue } from "@/lib/units";
+import type { ReportRow } from "@/lib/report-types";
+
 export const dynamic = "force-dynamic";
 
 type ReportsPageProps = {
-  searchParams: Promise<{
-    scorecardId?: string;
-    fromMonth?: string;
-    toMonth?: string;
-  }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
 
-type ReportRow = {
-  perspective: string;
-  objective: string;
-  activity: string;
-  unit: string;
-  weight: number;
-  baseline: number;
-  responsibleUnits: string[];
-  plans: number[];
-  actuals: number[];
-  plan: number;
-  actual: number;
-  achievement: number | null;
-  score: number;
-  status: "GREEN" | "YELLOW" | "RED" | "NO_PLAN";
-};
+function readParam(
+  params: Record<string, string | string[] | undefined>,
+  key: string,
+): string | null {
+  const value = params[key];
+
+  if (Array.isArray(value)) {
+    return value[0] ?? null;
+  }
+
+  return value ?? null;
+}
 
 function formatNumber(value: number | null): string {
-  if (value === null) return "—";
+  if (value === null) {
+    return "—";
+  }
+
   return new Intl.NumberFormat("en", {
     maximumFractionDigits: 2,
   }).format(value);
 }
 
-function parseMonth(value: string | undefined, fallback: number): number {
-  const month = Number(value);
-  return Number.isInteger(month) && month >= 0 && month <= 11
-    ? month
-    : fallback;
+function statusBadge(status: PerformanceStatus) {
+  const map: Record<PerformanceStatus, { label: string; className: string }> = {
+    GREEN: {
+      label: "Green",
+      className:
+        "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-400",
+    },
+    YELLOW: {
+      label: "Yellow",
+      className:
+        "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-400",
+    },
+    RED: {
+      label: "Red",
+      className:
+        "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-400",
+    },
+    NO_PLAN: {
+      label: "No plan",
+      className:
+        "border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400",
+    },
+  };
+
+  const entry = map[status];
+
+  return (
+    <Badge variant="outline" className={entry.className}>
+      {entry.label}
+    </Badge>
+  );
 }
 
-function getStatusBadge(status: ReportRow["status"]) {
-  switch (status) {
-    case "GREEN":
+/**
+ * Review-state badges on the dark scorecard header strip. The light badge
+ * classes in REVIEW_STATUS_DEFINITIONS are for white surfaces; these keep the
+ * same meaning readable against the header.
+ */
+const WORKFLOW_BADGE_CLASSES: Record<ReviewStatus, string> = {
+  DRAFT: "bg-slate-500/30 text-slate-100",
+  SUBMITTED: "bg-amber-400/20 text-amber-200",
+  APPROVED: "bg-emerald-400/20 text-emerald-200",
+  REJECTED: "bg-rose-400/20 text-rose-200",
+};
+
+/** One cell of the report table, resolved from the selected column set. */
+function renderCell(
+  row: ReportRow,
+  column: ReportColumnKey,
+  periodIdentifier: string,
+): ReactElement {
+  switch (column) {
+    case "period":
       return (
-        <Badge
-          variant="outline"
-          className="border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-400">
-          Green
-        </Badge>
+        <td key={column} className="p-3 text-center font-mono text-xs">
+          {periodIdentifier}
+        </td>
       );
-    case "YELLOW":
+    case "department":
       return (
-        <Badge
-          variant="outline"
-          className="border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-400">
-          Yellow
-        </Badge>
+        <td key={column} className="p-3 font-medium">
+          {row.departmentName}
+        </td>
       );
-    case "RED":
+    case "perspective":
       return (
-        <Badge
-          variant="outline"
-          className="border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-400">
-          Red
-        </Badge>
+        <td key={column} className="p-3 text-slate-600 dark:text-slate-400">
+          {row.perspectiveName}
+        </td>
       );
-    case "NO_PLAN":
-    default:
+    case "objective":
       return (
-        <Badge
-          variant="outline"
-          className="border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
-          No Plan
-        </Badge>
+        <td key={column} className="p-3 text-slate-600 dark:text-slate-400">
+          {row.objectiveName}
+        </td>
+      );
+    case "activity":
+      return (
+        <td
+          key={column}
+          className="p-3 pl-4 font-medium text-slate-900 dark:text-slate-100">
+          {row.activityName}
+        </td>
+      );
+    case "unit":
+      return (
+        <td key={column} className="p-3 text-center">
+          <Badge variant="outline" className="text-[10px] font-normal">
+            {row.unit}
+          </Badge>
+        </td>
+      );
+    case "direction":
+      return (
+        <td
+          key={column}
+          className="p-3 text-center"
+          title={REPORT_COLUMNS.direction.description}>
+          <span className="inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-400">
+            {row.direction === "LOWER_IS_BETTER" ? (
+              <ArrowDownRight aria-hidden="true" className="h-3.5 w-3.5" />
+            ) : (
+              <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
+            {measurementDirectionLabel(row.direction)}
+          </span>
+        </td>
+      );
+    case "targetMetricMode":
+      return (
+        <td key={column} className="p-3 text-slate-600 dark:text-slate-400">
+          {reportCellText(row, column, periodIdentifier)}
+        </td>
+      );
+    case "weight":
+      return (
+        <td key={column} className="p-3 text-right font-mono">
+          {formatNumber(row.weight)}%
+        </td>
+      );
+    case "baseline":
+      return (
+        <td key={column} className="p-3 text-right font-mono">
+          {formatUnitValue(row.baseline, row.unit)}
+        </td>
+      );
+    case "plan":
+      return (
+        <td key={column} className="p-3 text-right font-mono font-semibold">
+          {formatUnitValue(row.plan, row.unit)}
+        </td>
+      );
+    case "actual":
+      return (
+        <td key={column} className="p-3 text-right font-mono font-semibold">
+          {formatUnitValue(row.actual, row.unit)}
+        </td>
+      );
+    case "achievement":
+      return (
+        <td key={column} className="p-3 text-right font-mono font-semibold">
+          {row.achievement === null ? "—" : `${formatNumber(row.achievement)}%`}
+        </td>
+      );
+    case "weightedScore":
+      return (
+        <td
+          key={column}
+          className="p-3 text-right font-mono font-bold text-slate-950 dark:text-white">
+          {formatNumber(row.score)}
+        </td>
+      );
+    case "status":
+      return (
+        <td key={column} className="p-3 text-center">
+          {statusBadge(row.status)}
+        </td>
+      );
+    case "responsibleUnits":
+      return (
+        <td key={column} className="p-3">
+          <div className="flex flex-wrap gap-1">
+            {row.responsibleUnits.length > 0 ? (
+              row.responsibleUnits.map((unit) => (
+                <span
+                  key={unit}
+                  className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  {unit}
+                </span>
+              ))
+            ) : (
+              <span className="text-slate-400">—</span>
+            )}
+          </div>
+        </td>
       );
   }
 }
@@ -102,139 +240,49 @@ function getStatusBadge(status: ReportRow["status"]) {
 export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const actor = await getScorecardActorOrRedirect();
   const params = await searchParams;
-  const data = await getMonthlyWorkspace(actor, params.scorecardId);
-  const fromMonth = parseMonth(params.fromMonth, 0);
-  const toMonth = Math.max(fromMonth, parseMonth(params.toMonth, 11));
-  const months = data.months.slice(fromMonth, toMonth + 1);
-  const monthIndexes = months.map((month) => month.index) as FiscalMonthIndex[];
 
-  const rows: ReportRow[] = data.perspectives.flatMap((perspective) =>
-    perspective.objectives.flatMap((objective) =>
-      objective.activities.map((activity) => {
-        const plan = aggregateFiscalMonthValues(
-          activity.unitOfMeasure,
-          activity.plans.map((value, monthIndex) => ({
-            monthIndex: monthIndex as FiscalMonthIndex,
-            value,
-          })),
-          monthIndexes,
-        );
-        const actual = aggregateFiscalMonthValues(
-          activity.unitOfMeasure,
-          activity.actuals.map((value, monthIndex) => ({
-            monthIndex: monthIndex as FiscalMonthIndex,
-            value,
-          })),
-          monthIndexes,
-        );
-        const performance = calculateActivityPerformance({
-          unitOfMeasure: activity.unitOfMeasure,
-          weight: activity.weight,
-          plan: plan.value,
-          actual: actual.value,
-        });
+  const report = await getConsolidatedReport(actor, {
+    scorecardId: readParam(params, "scorecardId"),
+    departmentId: readParam(params, "departmentId"),
+    allDepartments: readParam(params, "allDepartments"),
+    fiscalYear: readParam(params, "fiscalYear"),
+    startMonthIndex: readParam(params, "startMonthIndex"),
+    endMonthIndex: readParam(params, "endMonthIndex"),
+    columns: readParam(params, "columns"),
+    monthly: readParam(params, "monthly"),
+    level: readParam(params, "level"),
+    sections: readParam(params, "sections"),
+    hideUnplanned: readParam(params, "hideUnplanned"),
+    status: readParam(params, "status"),
+    perspectives: readParam(params, "perspectives"),
+    objectives: readParam(params, "objectives"),
+  });
 
-        return {
-          perspective: perspective.name,
-          objective: objective.name,
-          activity: activity.name,
-          unit: activity.unitOfMeasure,
-          weight: activity.weight,
-          baseline: activity.baseline,
-          responsibleUnits: activity.responsibleUnits,
-          plans: activity.plans,
-          actuals: activity.actuals,
-          plan: Number(plan.value),
-          actual: Number(actual.value),
-          achievement: performance.achievementPercent
-            ? Number(performance.achievementPercent)
-            : null,
-          score: Number(performance.weightedScore),
-          status: performance.status,
-        };
-      }),
-    ),
-  );
-
-  let overallScore: number | null = null;
-
-  try {
-    overallScore = Number(
-      calculateScorecard({
-        perspectives: data.perspectives.map((perspective) => ({
-          name: perspective.name,
-          weight: perspective.weight,
-          objectives: perspective.objectives.map((objective) => ({
-            name: objective.name,
-            weight: objective.weight,
-            activities: objective.activities.map((activity) => {
-              const row = rows.find((item) => item.activity === activity.name);
-              return {
-                unitOfMeasure: activity.unitOfMeasure,
-                weight: activity.weight,
-                plan: row?.plan ?? 0,
-                actual: row?.actual ?? 0,
-              };
-            }),
-          })),
-        })),
-      }).score,
-    );
-  } catch {
-    overallScore = null;
-  }
-
-  const activeRows = rows.filter((row) => row.plan > 0);
-  const actualCoverage = rows.filter((row) => row.actual > 0).length;
-  const statusCounts = rows.reduce(
-    (counts, row) => {
-      counts[row.status] += 1;
-      return counts;
-    },
-    { GREEN: 0, YELLOW: 0, RED: 0, NO_PLAN: 0 },
-  );
-
-  const groupedPerspectives = data.perspectives
-    .map((p) => ({
-      name: p.name,
-      weight: p.weight,
-      objectives: p.objectives
-        .map((o) => ({
-          name: o.name,
-          rows: rows.filter(
-            (r) => r.perspective === p.name && r.objective === o.name,
-          ),
-        }))
-        .filter((o) => o.rows.length > 0),
-    }))
-    .filter((p) => p.objectives.length > 0);
-
-  const scorecardLabel = data.selectedScorecard?.label ?? "Default Scorecard";
-  const periodLabel = `${months[0]?.shortName ?? ""} – ${months.at(-1)?.shortName ?? ""}`;
+  const { options } = report;
+  const multiDepartment = report.groups.length > 1;
+  const columnCount =
+    report.columns.length + (report.showMonthlyBreakdown ? report.months.length * 2 : 0);
 
   return (
     <div className="space-y-6">
-      {/* PAGE HEADER */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <PageHeader
           eyebrow="Consolidated Reports"
-          title="Scorecard Performance Report"
-          description="Period-based departmental performance from persisted plans, actuals, achievements, and weighted scores."
+          title="Scorecard performance report"
+          description="Period-based departmental performance from persisted plans, actuals, reported achievement and weighted scores."
         />
-        <ReportExportButtons
-          scorecardLabel={scorecardLabel}
-          periodLabel={periodLabel}
-          overallScore={overallScore}
-          months={months}
-          groupedPerspectives={groupedPerspectives}
-        />
+        <div className="print:hidden">
+          <ReportExportButtons
+            report={report}
+            multiDepartment={multiDepartment}
+          />
+        </div>
       </div>
 
-      {/* FILTER BAR */}
-      <Card>
+      <Card className="print:hidden">
         <CardContent className="p-4 sm:p-5">
-          <form className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-            <div className="grid flex-1 gap-4 sm:grid-cols-3">
+          <form className="flex flex-col gap-4">
+            <div className="grid flex-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1.5">
                 <label
                   htmlFor="scorecardId"
@@ -244,11 +292,20 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
                 <select
                   id="scorecardId"
                   name="scorecardId"
-                  defaultValue={data.selectedScorecard?.id ?? ""}
+                  defaultValue={
+                    report.includeAllDepartments
+                      ? ""
+                      : (report.selectedScorecardId ?? "")
+                  }
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm shadow-xs outline-none focus:border-slate-950 focus:ring-1 focus:ring-slate-950 dark:border-slate-700 dark:bg-slate-900">
-                  {data.scorecards.map((scorecard) => (
+                  <option value="">All departments in my scope</option>
+                  {report.scorecardOptions.map((scorecard) => (
                     <option key={scorecard.id} value={scorecard.id}>
                       {scorecard.label}
+                      {scorecard.validated ? "" : " (draft)"}
+                      {scorecard.ownership === "DESCENDANT"
+                        ? " — subordinate"
+                        : ""}
                     </option>
                   ))}
                 </select>
@@ -256,18 +313,18 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
 
               <div className="space-y-1.5">
                 <label
-                  htmlFor="fromMonth"
+                  htmlFor="fiscalYear"
                   className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  From Month
+                  Fiscal year
                 </label>
                 <select
-                  id="fromMonth"
-                  name="fromMonth"
-                  defaultValue={fromMonth}
+                  id="fiscalYear"
+                  name="fiscalYear"
+                  defaultValue={report.range.fiscalYear}
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm shadow-xs outline-none focus:border-slate-950 focus:ring-1 focus:ring-slate-950 dark:border-slate-700 dark:bg-slate-900">
-                  {data.months.map((month) => (
-                    <option key={month.index} value={month.index}>
-                      {month.longName}
+                  {report.fiscalYearOptions.map((year) => (
+                    <option key={year} value={year}>
+                      FY{year}/{year + 1}
                     </option>
                   ))}
                 </select>
@@ -275,127 +332,222 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
 
               <div className="space-y-1.5">
                 <label
-                  htmlFor="toMonth"
+                  htmlFor="startMonthIndex"
                   className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  To Month
+                  From month
                 </label>
                 <select
-                  id="toMonth"
-                  name="toMonth"
-                  defaultValue={toMonth}
+                  id="startMonthIndex"
+                  name="startMonthIndex"
+                  defaultValue={report.range.startMonthIndex}
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm shadow-xs outline-none focus:border-slate-950 focus:ring-1 focus:ring-slate-950 dark:border-slate-700 dark:bg-slate-900">
-                  {data.months.map((month) => (
+                  {FISCAL_MONTHS.map((month) => (
                     <option key={month.index} value={month.index}>
-                      {month.longName}
+                      M{month.index + 1} · {month.longName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="endMonthIndex"
+                  className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  To month
+                </label>
+                <select
+                  id="endMonthIndex"
+                  name="endMonthIndex"
+                  defaultValue={report.range.endMonthIndex}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm shadow-xs outline-none focus:border-slate-950 focus:ring-1 focus:ring-slate-950 dark:border-slate-700 dark:bg-slate-900">
+                  {FISCAL_MONTHS.map((month) => (
+                    <option key={month.index} value={month.index}>
+                      M{month.index + 1} · {month.longName}
                     </option>
                   ))}
                 </select>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-4">
               <button
                 type="submit"
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-slate-950 px-5 text-sm font-medium text-white shadow-sm hover:bg-slate-800 transition dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-200">
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-slate-950 px-5 text-sm font-medium text-white shadow-sm transition hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-200">
                 <Filter className="h-4 w-4" />
-                Apply Filters
+                Apply filters
               </button>
+
+              <p className="text-xs text-slate-500">
+                Period: <strong>{report.range.label}</strong> ·{" "}
+                {report.columns.length} column
+                {report.columns.length === 1 ? "" : "s"}
+                {report.showMonthlyBreakdown
+                  ? ` + ${report.months.length} monthly pairs`
+                  : ""}
+                {options.isFiltered ? (
+                  <>
+                    {" "}
+                    · showing {report.visibleRowCount} of{" "}
+                    {report.totalCounts.activities} activities
+                  </>
+                ) : null}
+              </p>
             </div>
+
+            {report.rangeError ? (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+                <strong>The period you selected is not valid.</strong>{" "}
+                {report.rangeError} The report below shows the whole fiscal
+                year instead.
+              </div>
+            ) : null}
+
+            {report.rejectedColumns.length > 0 ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+                Ignored {report.rejectedColumns.length} unknown column
+                {report.rejectedColumns.length === 1 ? "" : "s"}:{" "}
+                <span className="font-mono">
+                  {report.rejectedColumns.join(", ")}
+                </span>
+              </div>
+            ) : null}
+
+            {/*
+              The options panel sits inside the form on purpose. Every control
+              in it — the detail level, the section toggle, the row filters, the
+              perspective selection and the column picker — has to be submitted
+              with the same request as the scope and period, otherwise the
+              server would build a report from a half-applied set of choices.
+            */}
+            <ReportOptionsPanel
+              report={report}
+              multiDepartment={multiDepartment}
+            />
+
+            {report.optionNotices.length > 0 ? (
+              <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-200">
+                <strong>Report options in force:</strong>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
+                  {report.optionNotices.map((notice) => (
+                    <li key={notice}>{notice}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
           </form>
         </CardContent>
       </Card>
 
-      {!data.selectedScorecard ? (
+      {report.groups.length === 0 ? (
         <Card className="border-dashed">
           <CardContent className="p-12 text-center text-sm text-slate-500">
-            No scorecard is available for reporting.
+            No scorecard is available for reporting in your access scope.
           </CardContent>
         </Card>
       ) : (
         <>
-          {/* KPI STATS CARDS */}
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <Card className="relative overflow-hidden">
+          {/* The summary cards restate what the table below already shows, so
+              they are hidden when the page is printed to keep the paper report
+              to the data itself. */}
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4 print:hidden">
+            <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-slate-500">
-                  Overall Score
+                  {multiDepartment ? "Departments" : "Overall score"}
                 </CardTitle>
                 <Award className="h-4 w-4 text-slate-400" />
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold text-slate-950 dark:text-white">
-                  {formatNumber(overallScore)}
+                  {multiDepartment
+                    ? report.groups.length
+                    : formatNumber(report.overallScore)}
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
-                  Weighted Scorecard Total
+                  {multiDepartment
+                    ? "Consolidated in this report"
+                    : "Weighted scorecard total for the selected period"}
                 </p>
               </CardContent>
             </Card>
 
-            <Card className="relative overflow-hidden">
+            <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-slate-500">
-                  Active Plans
+                  Activities with a plan
                 </CardTitle>
                 <Target className="h-4 w-4 text-slate-400" />
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold text-slate-950 dark:text-white">
-                  {activeRows.length}{" "}
+                  {report.counts.activitiesWithPlan}{" "}
                   <span className="text-sm font-normal text-slate-400">
-                    / {rows.length}
+                    / {report.counts.rowCount}
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
-                  Activities with plan &gt; 0
+                  {options.isFiltered
+                    ? "Across the whole scorecard, not just the rows in view"
+                    : "Plan greater than zero in this period"}
                 </p>
               </CardContent>
             </Card>
 
-            <Card className="relative overflow-hidden">
+            <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-slate-500">
-                  Actual Coverage
+                  Activities with an actual
                 </CardTitle>
                 <CheckCircle2 className="h-4 w-4 text-slate-400" />
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold text-slate-950 dark:text-white">
-                  {actualCoverage}{" "}
+                  {report.counts.activitiesWithActual}{" "}
                   <span className="text-sm font-normal text-slate-400">
-                    / {rows.length}
+                    / {report.counts.rowCount}
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
-                  Activities with actuals reported
+                  {options.isFiltered
+                    ? "Across the whole scorecard, not just the rows in view"
+                    : "Actual reported in this period"}
                 </p>
               </CardContent>
             </Card>
 
-            <Card className="relative overflow-hidden">
+            <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-slate-500">
-                  Report Period
+                  Report period
                 </CardTitle>
                 <Calendar className="h-4 w-4 text-slate-400" />
               </CardHeader>
               <CardContent>
                 <div className="text-lg font-bold text-slate-950 dark:text-white">
-                  {periodLabel}
+                  {report.periodIdentifier}
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
-                  {months.length} month(s) selected
+                  {report.months.length} month
+                  {report.months.length === 1 ? "" : "s"} selected
                 </p>
               </CardContent>
             </Card>
           </div>
 
-          {/* STATUS BREAKDOWN BADGES */}
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
-            <span className="mr-1 text-slate-500">Status Summary:</span>
-            {Object.entries(statusCounts).map(([status, count]) => (
+            <span className="mr-1 text-slate-500">
+              {options.isFiltered
+                ? "Status summary (rows in view):"
+                : "Status summary:"}
+            </span>
+            {(
+              Object.entries(report.visibleStatusCounts) as [
+                PerformanceStatus,
+                number,
+              ][]
+            ).map(([status, count]) => (
               <div key={status} className="flex items-center gap-1.5">
-                {getStatusBadge(status as ReportRow["status"])}
+                {statusBadge(status)}
                 <span className="text-slate-600 dark:text-slate-400">
                   ({count})
                 </span>
@@ -403,192 +555,183 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
             ))}
           </div>
 
-          {/* PERFORMANCE DATA TABLE */}
           <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <table className="w-full border-collapse text-left text-xs">
-              <thead className="sticky top-0 z-10 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <thead className="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                 <tr>
-                  <th
-                    rowSpan={2}
-                    className="p-3 font-semibold uppercase tracking-wider min-w-50">
-                    Objective &amp; Activity
-                  </th>
-                  <th
-                    rowSpan={2}
-                    className="p-3 font-semibold uppercase tracking-wider">
-                    Unit
-                  </th>
-                  <th
-                    rowSpan={2}
-                    className="p-3 text-right font-semibold uppercase tracking-wider">
-                    Weight
-                  </th>
-                  <th
-                    rowSpan={2}
-                    className="p-3 text-right font-semibold uppercase tracking-wider">
-                    Baseline
-                  </th>
-
-                  {months.map((month) => (
+                  {report.columns.map((column) => (
                     <th
-                      key={month.index}
-                      colSpan={2}
-                      className="border-l border-slate-200 p-2 text-center font-semibold uppercase tracking-wider dark:border-slate-700">
-                      {month.shortName}
+                      key={column}
+                      title={REPORT_COLUMNS[column].description}
+                      className={`p-3 font-semibold uppercase tracking-wider ${
+                        REPORT_COLUMNS[column].align === "right"
+                          ? "text-right"
+                          : REPORT_COLUMNS[column].align === "center"
+                            ? "text-center"
+                            : ""
+                      }`}>
+                      {REPORT_COLUMNS[column].label}
                     </th>
                   ))}
 
-                  <th
-                    rowSpan={2}
-                    className="border-l border-slate-200 p-3 text-right font-semibold uppercase tracking-wider dark:border-slate-700">
-                    Plan
-                  </th>
-                  <th
-                    rowSpan={2}
-                    className="p-3 text-right font-semibold uppercase tracking-wider">
-                    Actual
-                  </th>
-                  <th
-                    rowSpan={2}
-                    className="p-3 text-right font-semibold uppercase tracking-wider">
-                    Achv %
-                  </th>
-                  <th
-                    rowSpan={2}
-                    className="p-3 text-right font-semibold uppercase tracking-wider">
-                    Score
-                  </th>
-                  <th
-                    rowSpan={2}
-                    className="p-3 text-center font-semibold uppercase tracking-wider">
-                    Status
-                  </th>
-                  <th
-                    rowSpan={2}
-                    className="p-3 font-semibold uppercase tracking-wider min-w-35">
-                    Responsible
-                  </th>
-                </tr>
-                <tr className="border-t border-slate-200 dark:border-slate-700">
-                  {months.flatMap((month) => [
-                    <th
-                      key={`${month.index}:plan`}
-                      className="border-l border-slate-200 px-2 py-1.5 text-right font-medium text-slate-500 dark:border-slate-700">
-                      Plan
-                    </th>,
-                    <th
-                      key={`${month.index}:actual`}
-                      className="px-2 py-1.5 text-right font-medium text-slate-500">
-                      Act
-                    </th>,
-                  ])}
+                  {report.showMonthlyBreakdown
+                    ? report.months.flatMap((month) => [
+                        <th
+                          key={`${month.index}:plan`}
+                          className="border-l border-slate-200 p-3 text-right font-semibold uppercase tracking-wider dark:border-slate-700">
+                          {month.shortName} Plan
+                        </th>,
+                        <th
+                          key={`${month.index}:actual`}
+                          className="p-3 text-right font-semibold uppercase tracking-wider">
+                          {month.shortName} Actual
+                        </th>,
+                      ])
+                    : null}
                 </tr>
               </thead>
 
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {groupedPerspectives.map((perspective) => (
-                  <Fragment key={perspective.name}>
-                    <tr className="bg-slate-100/80 font-bold dark:bg-slate-800/60">
+                {report.groups.map((group) => (
+                  <Fragment key={group.key}>
+                    <tr className="bg-slate-900 text-white">
                       <td
-                        colSpan={9 + months.length * 2}
-                        className="px-3 py-2 text-sm text-slate-900 dark:text-slate-100">
-                        <div className="flex items-center gap-2">
-                          <Layers className="h-4 w-4 text-slate-500" />
-                          <span>{perspective.name}</span>
-                          <span className="text-xs font-normal text-slate-500">
-                            (Weight: {perspective.weight}%)
+                        colSpan={columnCount}
+                        className="px-3 py-2.5 text-sm font-bold">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Layers className="h-4 w-4" />
+                          <span>{group.scorecardLabel}</span>
+                          <span className="text-xs font-normal text-slate-300">
+                            {group.score === null
+                              ? "no consolidated score"
+                              : `score ${formatNumber(group.score)}`}
                           </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                              WORKFLOW_BADGE_CLASSES[group.status]
+                            }`}
+                            title={
+                              REVIEW_STATUS_DEFINITIONS[group.status].description
+                            }>
+                            Structure: {reviewStatusLabel(group.status)}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                              WORKFLOW_BADGE_CLASSES[group.planStatus]
+                            }`}
+                            title={
+                              REVIEW_STATUS_DEFINITIONS[group.planStatus]
+                                .description
+                            }>
+                            Plans: {reviewStatusLabel(group.planStatus)}
+                          </span>
+                          {!group.validated ? (
+                            <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-200">
+                              Not validated
+                            </span>
+                          ) : null}
                         </div>
+                        {group.scoreUnavailableReason ? (
+                          <p className="mt-1 text-xs font-normal text-amber-200">
+                            {group.scoreUnavailableReason}
+                          </p>
+                        ) : null}
                       </td>
                     </tr>
 
-                    {perspective.objectives.map((obj) => (
-                      <Fragment key={obj.name}>
-                        <tr className="bg-slate-50/50 text-xs font-semibold text-slate-600 dark:bg-slate-900/50">
-                          <td
-                            colSpan={9 + months.length * 2}
-                            className="px-4 py-1.5 italic text-slate-500 dark:text-slate-400">
-                            Objective: {obj.name}
-                          </td>
-                        </tr>
-
-                        {obj.rows.map((row) => (
-                          <tr
-                            key={row.activity}
-                            className="hover:bg-slate-50/80 transition-colors dark:hover:bg-slate-800/40">
-                            <td className="p-3 pl-6 font-medium text-slate-900 dark:text-slate-100">
-                              {row.activity}
-                            </td>
-
-                            <td className="p-3">
-                              <Badge
-                                variant="outline"
-                                className="text-[10px] font-normal">
-                                {row.unit}
-                              </Badge>
-                            </td>
-
-                            {/* Weight */}
-                            <td className="p-3 text-right font-mono text-slate-600 dark:text-slate-400">
-                              {row.weight}%
-                            </td>
-
-                            {/* Baseline */}
-                            <td className="p-3 text-right font-mono text-slate-600 dark:text-slate-400">
-                              {formatNumber(row.baseline)}
-                            </td>
-
-                            {months.flatMap((month) => [
-                              <td
-                                key={`${month.index}:plan`}
-                                className="border-l border-slate-100 px-2 py-3 text-right font-mono text-slate-500 dark:border-slate-800">
-                                {formatNumber(row.plans[month.index] ?? 0)}
-                              </td>,
-                              <td
-                                key={`${month.index}:actual`}
-                                className="px-2 py-3 text-right font-mono text-slate-900 dark:text-slate-100">
-                                {formatNumber(row.actuals[month.index] ?? 0)}
-                              </td>,
-                            ])}
-
-                            <td className="border-l border-slate-200 p-3 text-right font-mono font-semibold text-slate-900 dark:border-slate-700 dark:text-slate-100">
-                              {formatNumber(row.plan)}
-                            </td>
-
-                            <td className="p-3 text-right font-mono font-semibold text-slate-900 dark:text-slate-100">
-                              {formatNumber(row.actual)}
-                            </td>
-
-                            <td className="p-3 text-right font-mono font-semibold">
-                              {row.achievement === null
-                                ? "—"
-                                : `${formatNumber(row.achievement)}%`}
-                            </td>
-
-                            <td className="p-3 text-right font-mono font-bold text-slate-950 dark:text-white">
-                              {formatNumber(row.score)}
-                            </td>
-
-                            <td className="p-3 text-center">
-                              {getStatusBadge(row.status)}
-                            </td>
-
-                            <td className="p-3">
-                              <div className="flex flex-wrap gap-1">
-                                {row.responsibleUnits.length > 0 ? (
-                                  row.responsibleUnits.map((unit) => (
-                                    <span
-                                      key={unit}
-                                      className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                                      {unit}
-                                    </span>
-                                  ))
-                                ) : (
-                                  <span className="text-slate-400">—</span>
-                                )}
+                    {group.perspectiveGroups.map((perspective) => (
+                      <Fragment key={perspective.id}>
+                        {options.showSections ? (
+                          <tr className="bg-slate-100/80 font-bold dark:bg-slate-800/60">
+                            <td
+                              colSpan={columnCount}
+                              className="px-3 py-2 text-sm text-slate-900 dark:text-slate-100">
+                              <div className="flex items-center gap-2">
+                                <Layers className="h-4 w-4 text-slate-500" />
+                                <span>{perspective.name}</span>
+                                <span className="text-xs font-normal text-slate-500">
+                                  (Weight: {formatNumber(perspective.weight)}%)
+                                </span>
+                                {perspective.achievementPercent !== null ? (
+                                  <span className="text-xs font-normal text-slate-500">
+                                    · achievement{" "}
+                                    {formatNumber(perspective.achievementPercent)}
+                                    %
+                                  </span>
+                                ) : null}
                               </div>
                             </td>
                           </tr>
+                        ) : null}
+
+                        {perspective.objectives.map((objective) => (
+                          <Fragment key={objective.id}>
+                            {options.showSections ? (
+                              <tr className="bg-slate-50/50 text-xs font-semibold text-slate-600 dark:bg-slate-900/50">
+                                <td
+                                  colSpan={columnCount}
+                                  className="px-4 py-1.5 italic text-slate-500 dark:text-slate-400">
+                                  Objective: {objective.name} (Weight:{" "}
+                                  {formatNumber(objective.weight)}%)
+                                </td>
+                              </tr>
+                            ) : null}
+
+                            {objective.rows.map((row) => (
+                              <tr
+                                key={row.key}
+                                className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                                {report.columns.map((column) =>
+                                  renderCell(
+                                    row,
+                                    column,
+                                    report.periodIdentifier,
+                                  ),
+                                )}
+
+                                {report.showMonthlyBreakdown
+                                  ? report.months.flatMap((month) => [
+                                      <td
+                                        key={`${month.index}:plan`}
+                                        className={`border-l border-slate-100 px-2 py-3 text-right font-mono dark:border-slate-800 ${
+                                          row.planEntered[month.index]
+                                            ? "text-slate-500 dark:text-slate-400"
+                                            : "text-slate-300 dark:text-slate-600"
+                                        }`}
+                                        title={
+                                          row.planEntered[month.index]
+                                            ? "Planned month"
+                                            : "Not planned for this month — excluded from the score"
+                                        }>
+                                        {row.planEntered[month.index]
+                                          ? formatNumber(
+                                              row.plans[month.index] ?? 0,
+                                            )
+                                          : "—"}
+                                      </td>,
+                                      <td
+                                        key={`${month.index}:actual`}
+                                        className={`px-2 py-3 text-right font-mono ${
+                                          row.actualEntered[month.index]
+                                            ? "text-slate-900 dark:text-slate-100"
+                                            : "text-slate-300 dark:text-slate-600"
+                                        }`}
+                                        title={
+                                          row.actualEntered[month.index]
+                                            ? "Actual recorded"
+                                            : "No actual recorded for this month"
+                                        }>
+                                        {row.actualEntered[month.index]
+                                          ? formatNumber(
+                                              row.actuals[month.index] ?? 0,
+                                            )
+                                          : "—"}
+                                      </td>,
+                                    ])
+                                  : null}
+                              </tr>
+                            ))}
+                          </Fragment>
                         ))}
                       </Fragment>
                     ))}
@@ -597,6 +740,37 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
               </tbody>
             </table>
           </div>
+
+          {multiDepartment ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">
+                  Department summaries
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {report.departmentSummaries.map((summary) => (
+                  <div
+                    key={summary.scorecardId ?? summary.departmentId}
+                    className="flex items-center justify-between rounded-md border p-3 text-sm">
+                    <span className="font-medium">
+                      {summary.departmentName}
+                    </span>
+                    <span className="flex items-center gap-3">
+                      {summary.reason ? (
+                        <span className="text-xs text-slate-500">
+                          {summary.reason}
+                        </span>
+                      ) : null}
+                      <span className="font-mono font-semibold">
+                        {formatNumber(summary.score)}
+                      </span>
+                    </span>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          ) : null}
         </>
       )}
     </div>

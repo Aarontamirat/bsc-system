@@ -1,6 +1,8 @@
+import { REVIEW_STATUS_DEFINITIONS } from "@/lib/review";
 import { prisma } from "@/lib/prisma";
 import { getScorecards } from "@/lib/services/scorecard.service";
 import { getScorecardActorOrRedirect } from "@/lib/scorecard-actor";
+import { resolveDepartmentScope } from "@/lib/department-scope";
 
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -12,26 +14,14 @@ function formatFiscalYear(year: number): string {
 
 export default async function ScorecardsPage() {
   const actor = await getScorecardActorOrRedirect();
+  const scope = await resolveDepartmentScope(actor);
 
   const [scorecards, departments] = await Promise.all([
     getScorecards(actor),
 
-    actor.canAdministerAllDepartments
-      ? prisma.department.findMany({
+    prisma.department.findMany({
           where: {
-            isActive: true,
-          },
-          select: {
-            id: true,
-            name: true,
-          },
-          orderBy: {
-            name: "asc",
-          },
-        })
-      : prisma.department.findMany({
-          where: {
-            id: actor.departmentId,
+            id: { in: scope.creatableDepartmentIds },
             isActive: true,
           },
           select: {
@@ -99,7 +89,7 @@ export default async function ScorecardsPage() {
             </p>
           </div>
 
-          {actor.role === "ADMIN" && (
+          {departments.length > 0 && (
             <ScorecardCreateDialog departments={departments} />
           )}
         </div>
@@ -195,12 +185,10 @@ export default async function ScorecardsPage() {
               <h3 className="text-lg font-semibold">No scorecards yet</h3>
 
               <p className="mt-2 max-w-md text-sm text-muted-foreground">
-                {actor.role === "ADMIN"
-                  ? "Create the first departmental scorecard to begin defining perspectives, objectives and activities."
-                  : "Your department does not have a scorecard yet."}
+                Create the first departmental scorecard to begin defining perspectives, objectives and activities.
               </p>
 
-              {actor.role === "ADMIN" && (
+              {scope.creatableDepartmentIds.length > 0 && (
                 <div className="mt-5">
                   <ScorecardCreateDialog departments={departments} />
                 </div>
@@ -233,9 +221,7 @@ export default async function ScorecardsPage() {
                 0,
               );
 
-              const structureComplete =
-                perspectiveCount > 0 &&
-                Math.abs(perspectiveWeight - 100) <= 0.01;
+              const structureComplete = scorecard.status === "APPROVED";
 
               return (
                 <a
@@ -261,7 +247,7 @@ export default async function ScorecardsPage() {
                               structureComplete ? "default" : "secondary"
                             }
                             className="shrink-0">
-                            {structureComplete ? "Ready" : "In Progress"}
+                            {structureComplete ? "Ready" : REVIEW_STATUS_DEFINITIONS[scorecard.status].label}
                           </Badge>
                         </div>
 

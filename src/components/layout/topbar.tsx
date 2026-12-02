@@ -1,9 +1,8 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { Bell } from "lucide-react";
+import { NotificationCenter } from "@/components/notifications/notification-center";
 
-import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 
 import { UserMenu } from "@/components/layout/user-menu";
@@ -23,6 +22,7 @@ function getPageTitle(pathname: string): {
   title: string;
   description: string;
 } {
+  if (pathname === "/notifications") return { title: "Notifications", description: "Review requests and decisions" };
   if (pathname === "/dashboard") {
     return {
       title: "Dashboard",
@@ -73,14 +73,7 @@ export function Topbar({ username, role }: TopbarProps) {
         </div>
 
         <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="icon"
-            disabled
-            className="h-10 w-10 rounded-xl text-slate-400"
-            aria-label="Notifications">
-            <Bell className="h-4 w-4" />
-          </Button>
+          <NotificationCenter />
 
           <Separator orientation="vertical" className="hidden h-8 sm:block" />
 

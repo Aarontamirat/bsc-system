@@ -1,6 +1,15 @@
-import Decimal from "decimal.js";
+import DecimalConstructor from "decimal.js";
 import type { UnitOfMeasure } from "@/generated/prisma/client";
-import { Prisma } from "@/generated/prisma";
+import type { Prisma } from "@/generated/prisma";
+import {
+  normalizeTargetMetricMode,
+  type TargetMetricMode,
+} from "@/lib/target-metric";
+import {
+  DEFAULT_MEASUREMENT_DIRECTION,
+  isMeasurementDirection,
+  type MeasurementDirection,
+} from "@/lib/measurement";
 
 /**
  * BSC numerical policy
@@ -9,10 +18,13 @@ import { Prisma } from "@/generated/prisma";
  * No score is converted to JavaScript number until a presentation
  * layer explicitly asks for one.
  */
-Decimal.set({
+// A private constructor also normalizes Prisma's separately configured Decimal
+// instances. Never calculate on a caller's 20-digit constructor by accident.
+const Decimal = DecimalConstructor.clone({
   precision: 40,
-  rounding: Decimal.ROUND_HALF_UP,
+  rounding: DecimalConstructor.ROUND_HALF_UP,
 });
+type Decimal = DecimalConstructor;
 
 export const HUNDRED = new Decimal("100");
 export const ZERO = new Decimal("0");
@@ -112,11 +124,18 @@ export const FISCAL_MONTHS: readonly FiscalMonthDefinition[] = [
   },
 ] as const;
 
-export const SUM_UNITS = ["COUNT", "NUMBER", "MINUTE", "HOUR"] as const;
+/**
+ * Units whose monthly values are additive across the fiscal year.
+ *
+ * ETB is a monetary measurement and therefore sums exactly like the other
+ * count-style units. Monetary amounts are never averaged or combined with
+ * values expressed in a different unit.
+ */
+export const SUM_UNITS = ["COUNT", "NUMBER", "MINUTE", "HOUR", "ETB"] as const;
 
 export const AVERAGE_UNITS = ["PERCENT"] as const;
 
-export type AggregationMethod = "SUM" | "AVERAGE";
+export type AggregationMethod = "SUM" | "AVERAGE" | "SNAPSHOT";
 
 export interface FiscalPeriod {
   fiscalYear: number;
@@ -159,13 +178,29 @@ export interface ActivityPerformanceInput {
   weight: DecimalInput;
   plan: DecimalInput;
   actual: DecimalInput;
+  /** False when one or more planned months have no recorded actual. */
+  actualComplete?: boolean;
+  /**
+   * Which way the indicator moves towards its target. Optional and defaulted
+   * to HIGHER_IS_BETTER so every caller written before measurement direction
+   * existed keeps its exact historical behaviour.
+   */
+  direction?: MeasurementDirection;
 }
 
 export interface ActivityPerformanceResult {
+  direction: MeasurementDirection;
   plan: Decimal;
   actual: Decimal;
   weight: Decimal;
+  /**
+   * Raw Actual / Plan * 100. Kept for diagnostics and exports that must show
+   * the uncapped ratio; every reported percentage uses `achievementPercent`.
+   */
+  rawAchievementPercent: Decimal | null;
+  /** Reported achievement, capped at 100%. Never exceeds 100. */
   achievementPercent: Decimal | null;
+  /** Reported achievement / 100 * weight. Never exceeds `weight`. */
   weightedScore: Decimal;
   status: PerformanceStatus;
 }
@@ -181,6 +216,12 @@ export interface ObjectiveScoreResult {
   weight: Decimal;
   score: Decimal;
   weightedScore: Decimal;
+  /**
+   * Whether at least one activity carries a plan. When false the objective has
+   * no measurable performance at all, so it is excluded from its perspective
+   * instead of being counted as a zero.
+   */
+  hasPlan: boolean;
   activities: ActivityPerformanceResult[];
 }
 
@@ -195,6 +236,8 @@ export interface PerspectiveScoreResult {
   weight: Decimal;
   score: Decimal;
   weightedScore: Decimal;
+  /** As `ObjectiveScoreResult.hasPlan`, one level up. */
+  hasPlan: boolean;
   objectives: ObjectiveScoreResult[];
 }
 
@@ -204,27 +247,36 @@ export interface ScorecardCalculationInput {
 
 export interface ScorecardCalculationResult {
   score: Decimal;
+  /** Whether at least one perspective could be scored. */
+  hasPlan: boolean;
   perspectives: PerspectiveScoreResult[];
 }
 
-export function toDecimal(value: DecimalInput): Prisma.Decimal {
-  if (value instanceof Prisma.Decimal) {
-    return value;
+export function toDecimal(value: DecimalInput): Decimal {
+  if (value === null || value === undefined) return new Decimal(0);
+  if (
+    typeof value === "string" &&
+    !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())
+  ) {
+    throw new Error("Enter a finite decimal number.");
   }
 
-  if (value === null || value === undefined) {
-    return new Prisma.Decimal(0);
-  }
-
-  if (typeof value === "number" && !Number.isFinite(value)) {
-    throw new Error("Numeric BSC values must be finite.");
-  }
-
+  let result: Decimal;
   try {
-    return new Prisma.Decimal(value);
+    result = new Decimal(
+      typeof value === "object"
+        ? value.toString()
+        : typeof value === "string"
+          ? value.trim()
+          : value,
+    );
   } catch {
     throw new Error(`Invalid decimal value: ${String(value)}`);
   }
+  if (!result.isFinite()) {
+    throw new Error("Numeric BSC values must be finite.");
+  }
+  return result;
 }
 
 export function toDisplayDecimal(
@@ -236,6 +288,15 @@ export function toDisplayDecimal(
   }
 
   return toDecimal(value).toFixed(decimalPlaces);
+}
+
+/** Keep threshold classification intact when chart/DTO numbers round upward. */
+export function toScoreNumber(value: DecimalInput): number {
+  const decimal = toDecimal(value);
+  const numeric = decimal.toNumber();
+  if (decimal.lt(80) && numeric >= 80) return 79.99999999999999;
+  if (decimal.lt(100) && numeric >= 100) return 99.99999999999999;
+  return numeric;
 }
 
 export function validateWeight(
@@ -255,10 +316,10 @@ export function validateWeight(
   return decimalWeight;
 }
 
-export function sumDecimals(values: DecimalInput[]): Prisma.Decimal {
-  return values.reduce<Prisma.Decimal>(
+export function sumDecimals(values: DecimalInput[]): Decimal {
+  return values.reduce<Decimal>(
     (sum, value) => sum.plus(toDecimal(value)),
-    new Prisma.Decimal(0),
+    new Decimal(0),
   );
 }
 
@@ -266,6 +327,34 @@ export interface WeightValidationResult {
   total: Decimal;
   difference: Decimal;
   valid: boolean;
+}
+
+/**
+ * Tolerance used when deciding whether a sibling-weight group "totals 100%".
+ *
+ * Weights are stored as DECIMAL(7,4), so four decimal places are exact; the
+ * tolerance only absorbs binary floating-point noise introduced by callers
+ * that hand us plain JavaScript numbers.
+ */
+export const WEIGHT_TOLERANCE = new Decimal("0.0001");
+
+/**
+ * Draft rule — an incomplete structure may allocate *less* than 100%, but a
+ * sibling-weight group must never exceed 100% at any point.
+ */
+export function isDraftWeightTotalValid(total: DecimalInput): boolean {
+  return toDecimal(total).lessThanOrEqualTo(HUNDRED.plus(WEIGHT_TOLERANCE));
+}
+
+/**
+ * Final rule — a structure can only pass validation when every applicable
+ * sibling-weight group totals exactly 100%.
+ */
+export function isFinalWeightTotalValid(total: DecimalInput): boolean {
+  return toDecimal(total)
+    .minus(HUNDRED)
+    .abs()
+    .lessThanOrEqualTo(WEIGHT_TOLERANCE);
 }
 
 export function validateWeights(
@@ -279,7 +368,9 @@ export function validateWeights(
   return {
     total,
     difference,
-    valid: difference.isZero(),
+    // Same rule the structure validator applies, so a group that is accepted
+    // as validated can always be scored. See `isFinalWeightTotalValid`.
+    valid: isFinalWeightTotalValid(total),
   };
 }
 
@@ -393,6 +484,52 @@ export function getFiscalYearFromCalendarDate(
   return calendarMonth >= 7 ? calendarYear : calendarYear - 1;
 }
 
+/**
+ * Stable, sortable identifier for one fiscal month inside one fiscal year.
+ *
+ * Fiscal months are numbered M1..M12 starting at July, so fiscal year 2027
+ * month M3 is September 2027. Reports, exports and imports all use this same
+ * spelling so a row can be traced back to exactly one period.
+ */
+export function getFiscalMonthIdentifier(
+  fiscalYear: number,
+  monthIndex: number,
+): string {
+  assertValidFiscalYear(fiscalYear);
+  assertValidFiscalMonthIndex(monthIndex);
+
+  return `FY${fiscalYear}-M${monthIndex + 1}`;
+}
+
+/** Human label combining the identifier with the calendar month name. */
+export function getFiscalMonthLabel(
+  fiscalYear: number,
+  monthIndex: number,
+): string {
+  const period = getFiscalPeriod(fiscalYear, monthIndex);
+
+  return `${getFiscalMonthIdentifier(fiscalYear, monthIndex)} · ${period.longName} ${period.calendarYear}`;
+}
+
+/** First and last fiscal month of a complete fiscal year. */
+export function getFiscalYearBounds(fiscalYear: number): {
+  first: FiscalMonthIndex;
+  last: FiscalMonthIndex;
+} {
+  assertValidFiscalYear(fiscalYear);
+
+  return {
+    first: 0 as FiscalMonthIndex,
+    last: 11 as FiscalMonthIndex,
+  };
+}
+
+export function formatFiscalYearLabel(fiscalYear: number): string {
+  assertValidFiscalYear(fiscalYear);
+
+  return `FY${fiscalYear}/${fiscalYear + 1}`;
+}
+
 export function fiscalRange(
   startIndex: number,
   endIndex: number,
@@ -452,6 +589,9 @@ function normalizeFiscalMonthValues(
 
     seen.add(point.monthIndex);
 
+    // Null is absence of a measurement; a recorded zero is a real sample.
+    if (point.value === null || point.value === undefined) continue;
+
     const value = toDecimal(point.value);
 
     if (value.lessThan(ZERO)) {
@@ -471,22 +611,28 @@ export function aggregateFiscalMonthValues(
   unitOfMeasure: UnitOfMeasure,
   values: readonly FiscalMonthValue[],
   selectedMonthIndexes: readonly FiscalMonthIndex[],
+  targetMetricMode: TargetMetricMode = "PERIODIC",
 ): MonthlyAggregation {
   if (selectedMonthIndexes.length === 0) {
     throw new Error("At least one fiscal month must be selected.");
   }
 
-  const method = getAggregationMethod(unitOfMeasure);
-
-  const selected = new Set<number>(selectedMonthIndexes);
+  const mode = normalizeTargetMetricMode(targetMetricMode);
+  const periodicMethod = getAggregationMethod(unitOfMeasure);
+  const method: AggregationMethod =
+    mode === "CUMULATIVE_YTD"
+      ? "SNAPSHOT"
+      : mode === "CUMULATIVE_DELTA"
+        ? "SUM"
+        : periodicMethod;
+  const selectedIndexes = metricMonthIndexes(selectedMonthIndexes, mode);
+  const selected = new Set<number>(selectedIndexes);
 
   const normalized = normalizeFiscalMonthValues(values);
 
   const selectedValues = normalized.filter((point) =>
     selected.has(point.monthIndex),
   );
-
-  const selectedIndexes = [...selectedMonthIndexes];
 
   const missingMonthIndexes = selectedIndexes.filter(
     (monthIndex) =>
@@ -495,7 +641,7 @@ export function aggregateFiscalMonthValues(
 
   let value = ZERO;
 
-  if (method === "SUM") {
+  if (method === "SUM" || method === "SNAPSHOT") {
     value = sumDecimals(selectedValues.map((point) => point.value));
   } else if (selectedValues.length > 0) {
     value = sumDecimals(selectedValues.map((point) => point.value)).div(
@@ -514,11 +660,125 @@ export function aggregateFiscalMonthValues(
   };
 }
 
+/** Cumulative periods always start in July, even for a quarter or one-month filter. */
+export function metricMonthIndexes(
+  selectedMonthIndexes: readonly FiscalMonthIndex[],
+  mode: TargetMetricMode = "PERIODIC",
+): FiscalMonthIndex[] {
+  mode = normalizeTargetMetricMode(mode);
+  if (!selectedMonthIndexes.length)
+    throw new Error("At least one fiscal month must be selected.");
+  selectedMonthIndexes.forEach(assertValidFiscalMonthIndex);
+  const end = Math.max(...selectedMonthIndexes) as FiscalMonthIndex;
+  if (mode === "CUMULATIVE_YTD") return [end];
+  if (mode === "CUMULATIVE_DELTA")
+    return FISCAL_MONTHS.filter((month) => month.index <= end).map(
+      (month) => month.index,
+    );
+  return [...new Set(selectedMonthIndexes)];
+}
+
+/** Shared by stored evaluations and the unsaved data-entry preview. */
+export function aggregateActivityPeriod(input: {
+  unitOfMeasure: UnitOfMeasure;
+  targetMetricMode?: TargetMetricMode;
+  plans: readonly FiscalMonthValue[];
+  actuals: readonly FiscalMonthValue[];
+  monthIndexes: readonly FiscalMonthIndex[];
+}): {
+  plan: MonthlyAggregation;
+  actual: MonthlyAggregation;
+  actualComplete: boolean;
+  requiredActualMonthIndexes: FiscalMonthIndex[];
+  missingActualMonthIndexes: FiscalMonthIndex[];
+} {
+  const mode = normalizeTargetMetricMode(input.targetMetricMode);
+  const indexes = metricMonthIndexes(input.monthIndexes, mode);
+  const positivePlanMonths = indexes.filter((index) =>
+    input.plans.some(
+      (point) =>
+        point.monthIndex === index && toDecimal(point.value).greaterThan(ZERO),
+    ),
+  );
+  const scoringMonths =
+    mode === "PERIODIC" && positivePlanMonths.length
+      ? positivePlanMonths
+      : indexes;
+  const actuals = input.actuals.filter(
+    (point) => point.value !== null && point.value !== undefined,
+  );
+  const plan = aggregateFiscalMonthValues(
+    input.unitOfMeasure,
+    input.plans,
+    scoringMonths,
+    mode,
+  );
+  const actual = aggregateFiscalMonthValues(
+    input.unitOfMeasure,
+    actuals,
+    scoringMonths,
+    mode,
+  );
+  const requiredActualMonthIndexes = positivePlanMonths;
+  const missingActualMonthIndexes = requiredActualMonthIndexes.filter(
+    (index) => !actuals.some((point) => point.monthIndex === index),
+  );
+  return {
+    plan,
+    actual,
+    actualComplete: missingActualMonthIndexes.length === 0,
+    requiredActualMonthIndexes,
+    missingActualMonthIndexes,
+  };
+}
+
+/**
+ * Narrows a selected month window to the months an activity is actually
+ * planned for.
+ *
+ * A month the activity was never planned for is not a month of zero
+ * performance, so it must not take part in scoring: a missing month is summed
+ * as a zero and would dilute the plan, while an actual entered in an unplanned
+ * month would count toward achievement the plan never asked for. Plan and
+ * actual are therefore aggregated over exactly these months.
+ *
+ * Only a positive planned value counts as planned, which mirrors the
+ * activity-level rule that a plan of zero is NO_PLAN rather than a target of
+ * zero. An activity with no planned month anywhere in the window is left on
+ * the full selection, so it still reports NO_PLAN through the ordinary path
+ * instead of being handed an empty window.
+ */
+export function plannedScoringMonths(
+  plans: readonly MonthlyPlanPoint[],
+  selectedMonthIndexes: readonly FiscalMonthIndex[],
+): FiscalMonthIndex[] {
+  const selected = new Set<number>(selectedMonthIndexes);
+  const plannedMonths = new Set<number>();
+
+  for (const plan of plans) {
+    if (
+      selected.has(plan.monthIndex) &&
+      toDecimal(plan.plannedValue).greaterThan(ZERO)
+    ) {
+      plannedMonths.add(plan.monthIndex);
+    }
+  }
+
+  if (plannedMonths.size === 0) {
+    return [...selectedMonthIndexes];
+  }
+
+  return selectedMonthIndexes.filter((monthIndex) =>
+    plannedMonths.has(monthIndex),
+  );
+}
+
 export function aggregateMonthlyPlans(
   fiscalYear: number,
   unitOfMeasure: UnitOfMeasure,
   plans: readonly MonthlyPlanPoint[],
   selectedMonthIndexes: readonly FiscalMonthIndex[],
+  targetMetricMode: TargetMetricMode = "PERIODIC",
 ): MonthlyAggregation {
   assertValidFiscalYear(fiscalYear);
 
@@ -541,6 +801,7 @@ export function aggregateMonthlyPlans(
     unitOfMeasure,
     fiscalValues,
     selectedMonthIndexes,
+    targetMetricMode,
   );
 }
 
@@ -549,6 +810,7 @@ export function aggregateMonthlyActuals(
   unitOfMeasure: UnitOfMeasure,
   actuals: readonly MonthlyActualPoint[],
   selectedMonthIndexes: readonly FiscalMonthIndex[],
+  targetMetricMode: TargetMetricMode = "PERIODIC",
 ): MonthlyAggregation {
   assertValidFiscalYear(fiscalYear);
 
@@ -576,21 +838,47 @@ export function aggregateMonthlyActuals(
     unitOfMeasure,
     fiscalValues,
     selectedMonthIndexes,
+    targetMetricMode,
   );
 }
 
 /**
- * Activity achievement:
+ * Activity achievement, respecting the indicator's measurement direction.
  *
- * Achievement % = Actual / Plan * 100
+ * Higher is better (the historical default):
  *
- * When Plan = 0, the mathematical result is undefined.
- * We therefore return null and NO_PLAN rather than inventing
- * an infinite or artificial performance percentage.
+ *   Raw Achievement %      = Actual / Plan * 100
+ *   Reported Achievement % = min(Raw Achievement %, 100)
+ *
+ * Lower is better (cost, downtime, waste):
+ *
+ *   Raw Achievement %      = Plan / Actual * 100
+ *   Reported Achievement % = min(Raw Achievement %, 100)
+ *
+ * In both directions Weighted Score = Reported Achievement % / 100 * Weight.
+ *
+ * The 100% cap is deliberate and is applied here — in the single authoritative
+ * calculation module — so dashboards, reports, exports and imports cannot
+ * disagree. Over-achievement is real information, but it is retained only in
+ * `rawAchievementPercent`; it must never inflate a reported percentage or push
+ * a weighted activity score above the activity's own weight.
+ *
+ * When Plan = 0 the mathematical result is undefined. We therefore return null
+ * and NO_PLAN rather than inventing an infinite or artificial percentage.
+ *
+ * A lower-is-better indicator with a positive plan and a zero actual is the one
+ * case where the ratio itself is infinite: nothing was spent or emitted. The
+ * best possible score (100%) is awarded, and `rawAchievementPercent` is null
+ * because there is no finite ratio to report — never `Infinity`, which must not
+ * reach a score, a report or a CSV cell.
  */
 export function calculateActivityPerformance(
   input: ActivityPerformanceInput,
 ): ActivityPerformanceResult {
+  const direction = input.direction ?? DEFAULT_MEASUREMENT_DIRECTION;
+  getAggregationMethod(input.unitOfMeasure);
+  if (!isMeasurementDirection(direction))
+    throw new Error("Unsupported measurement direction.");
   const plan = toDecimal(input.plan);
   const actual = toDecimal(input.actual);
   const weight = validateWeight(input.weight, "Activity weight");
@@ -601,23 +889,64 @@ export function calculateActivityPerformance(
 
   if (plan.isZero()) {
     return {
+      direction,
       plan,
       actual,
       weight,
+      rawAchievementPercent: null,
       achievementPercent: null,
       weightedScore: ZERO,
       status: "NO_PLAN",
     };
   }
 
-  const achievementPercent = actual.div(plan).mul(HUNDRED);
+  if (
+    input.actual === null ||
+    input.actual === undefined ||
+    input.actualComplete === false
+  ) {
+    return {
+      direction,
+      plan,
+      actual,
+      weight,
+      rawAchievementPercent: null,
+      achievementPercent: ZERO,
+      weightedScore: ZERO,
+      status: "RED",
+    };
+  }
+
+  if (direction === "LOWER_IS_BETTER" && actual.isZero()) {
+    return {
+      direction,
+      plan,
+      actual,
+      weight,
+      // Plan / 0 is infinite; the capped score is what the methodology asks
+      // for, but a non-finite raw ratio is never produced or persisted.
+      rawAchievementPercent: null,
+      achievementPercent: HUNDRED,
+      weightedScore: weight,
+      status: getPerformanceStatus(HUNDRED),
+    };
+  }
+
+  const rawAchievementPercent =
+    direction === "LOWER_IS_BETTER"
+      ? plan.div(actual).mul(HUNDRED)
+      : actual.div(plan).mul(HUNDRED);
+
+  const achievementPercent = Decimal.min(rawAchievementPercent, HUNDRED);
 
   const weightedScore = achievementPercent.div(HUNDRED).mul(weight);
 
   return {
+    direction,
     plan,
     actual,
     weight,
+    rawAchievementPercent,
     achievementPercent,
     weightedScore,
     status: getPerformanceStatus(achievementPercent),
@@ -645,6 +974,49 @@ export function getPerformanceStatus(
 }
 
 /**
+ * Combines sibling figures into one 0–100 score.
+ *
+ * A sibling with no plan has no measurable performance. Treating it as a zero
+ * would punish a scorecard for being unplanned rather than for performing
+ * badly, so it is left out and the remaining siblings are renormalised over
+ * their own weights — the score answers "how well did the planned work go",
+ * not "how much of the work was planned".
+ *
+ * In the ordinary case every sibling is planned, their weights already total
+ * 100 and `includedWeight / 100` is exactly 1, so this reduces to the plain sum
+ * of weighted scores that the BSC methodology defines.
+ */
+function combineChildScores(
+  children: readonly {
+    weight: Decimal;
+    weightedScore: Decimal;
+    hasPlan: boolean;
+  }[],
+): { score: Decimal; hasPlan: boolean } {
+  const scored = children.filter((child) => child.hasPlan);
+
+  if (scored.length === 0) {
+    return { score: ZERO, hasPlan: false };
+  }
+
+  const includedWeight = sumDecimals(scored.map((child) => child.weight));
+
+  // Every planned sibling carries zero weight, so nothing can be measured.
+  // `assertWeightsSumTo100` has already guaranteed the weights across all
+  // siblings total 100, which means the unplanned ones carry all of it.
+  if (includedWeight.isZero()) {
+    return { score: ZERO, hasPlan: false };
+  }
+
+  const includedScore = sumDecimals(scored.map((child) => child.weightedScore));
+
+  return {
+    score: includedScore.div(includedWeight.div(HUNDRED)),
+    hasPlan: true,
+  };
+}
+
+/**
  * Objective calculation:
  *
  * Activity Weighted Score =
@@ -658,6 +1030,9 @@ export function getPerformanceStatus(
  *
  * The last step is essential. Without it, the prototype's
  * Objective Weight has no effect on the final score.
+ *
+ * Activities with no plan are excluded from the sum and the remaining activity
+ * weights are renormalised — see `combineChildScores`.
  */
 export function calculateObjectiveScore(
   input: ObjectiveScoreInput,
@@ -671,8 +1046,14 @@ export function calculateObjectiveScore(
 
   const activities = input.activities.map(calculateActivityPerformance);
 
-  const score = sumDecimals(
-    activities.map((activity) => activity.weightedScore),
+  // The weight rule across *all* activities is a structural property of the
+  // scorecard and is checked above regardless of which ones carry a plan.
+  const { score, hasPlan } = combineChildScores(
+    activities.map((activity) => ({
+      weight: activity.weight,
+      weightedScore: activity.weightedScore,
+      hasPlan: activity.status !== "NO_PLAN",
+    })),
   );
 
   const weightedScore = score.div(HUNDRED).mul(weight);
@@ -682,6 +1063,7 @@ export function calculateObjectiveScore(
     weight,
     score,
     weightedScore,
+    hasPlan,
     activities,
   };
 }
@@ -698,9 +1080,7 @@ export function calculatePerspectiveScore(
 
   const objectives = input.objectives.map(calculateObjectiveScore);
 
-  const score = sumDecimals(
-    objectives.map((objective) => objective.weightedScore),
-  );
+  const { score, hasPlan } = combineChildScores(objectives);
 
   const weightedScore = score.div(HUNDRED).mul(weight);
 
@@ -709,6 +1089,7 @@ export function calculatePerspectiveScore(
     weight,
     score,
     weightedScore,
+    hasPlan,
     objectives,
   };
 }
@@ -723,12 +1104,11 @@ export function calculateScorecard(
 
   const perspectives = input.perspectives.map(calculatePerspectiveScore);
 
-  const score = sumDecimals(
-    perspectives.map((perspective) => perspective.weightedScore),
-  );
+  const { score, hasPlan } = combineChildScores(perspectives);
 
   return {
     score,
+    hasPlan,
     perspectives,
   };
 }

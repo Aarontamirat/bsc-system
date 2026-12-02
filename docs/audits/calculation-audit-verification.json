@@ -1,0 +1,68 @@
+{
+  "completedAt": "2026-11-25T06:49:07.246Z",
+  "checks": [
+    {
+      "name": "verify-bsc-calculations.ts",
+      "passed": true,
+      "elapsedMs": 117
+    },
+    {
+      "name": "verify-calculation-scenarios.ts",
+      "passed": true,
+      "elapsedMs": 3033
+    },
+    {
+      "name": "verify-calculation-parity.ts",
+      "passed": true,
+      "elapsedMs": 2056
+    },
+    {
+      "name": "verify-calculation-integration.ts",
+      "passed": true,
+      "elapsedMs": 3099
+    },
+    {
+      "name": "verify-report-export.ts",
+      "passed": true,
+      "elapsedMs": 128
+    },
+    {
+      "name": "verify-report-options.ts",
+      "passed": true,
+      "elapsedMs": 129
+    },
+    {
+      "name": "verify-excel.ts",
+      "passed": true,
+      "elapsedMs": 680
+    },
+    {
+      "name": "verify-permissions.ts",
+      "passed": true,
+      "elapsedMs": 263
+    },
+    {
+      "name": "verify-workflow-integration.ts",
+      "passed": true,
+      "elapsedMs": 1926
+    },
+    {
+      "name": "verify-access-cumulative-integration.ts",
+      "passed": true,
+      "elapsedMs": 1856
+    },
+    {
+      "name": "TypeScript",
+      "passed": true,
+      "elapsedMs": 1937
+    },
+    {
+      "name": "ESLint",
+      "passed": true,
+      "elapsedMs": 8842
+    }
+  ],
+  "passed": true,
+  "countedScenarios": 38227,
+  "scenarioFailures": 0
+}

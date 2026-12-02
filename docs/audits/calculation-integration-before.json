@@ -1,0 +1,488 @@
+{
+  "cases": 135,
+  "failures": 120,
+  "samples": [
+    {
+      "name": "initialization creates every missing row",
+      "error": "\nInvalid `tx.monthlyPlan.createMany()` invocation in\nC:\\Users\\AaronT.LUCY\\Desktop\\Projects\\Next\\bsc\\bsc-system-dev\\bsc-system\\src\\lib\\services\\monthly-data.service.ts:358:42\n\n  355 );\n  356 \n  357 if (!records.length) return { created: 0 };\n→ 358 const created = await tx.monthlyPlan.createMany(\nValue out of range for the type: numeric field overflow"
+    },
+    {
+      "name": "stored initialization PERCENT/PERIODIC/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/PERIODIC/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/PERIODIC/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/PERIODIC/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/PERIODIC/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/PERIODIC/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_YTD/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_YTD/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_YTD/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_YTD/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_YTD/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_YTD/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_DELTA/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_DELTA/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_DELTA/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_DELTA/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_DELTA/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization PERCENT/CUMULATIVE_DELTA/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/PERIODIC/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/PERIODIC/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/PERIODIC/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/PERIODIC/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/PERIODIC/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/PERIODIC/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_YTD/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_YTD/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_YTD/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_YTD/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_YTD/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_YTD/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_DELTA/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_DELTA/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_DELTA/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_DELTA/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_DELTA/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization COUNT/CUMULATIVE_DELTA/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/PERIODIC/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/PERIODIC/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/PERIODIC/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/PERIODIC/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/PERIODIC/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/PERIODIC/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_YTD/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_YTD/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_YTD/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_YTD/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_YTD/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_YTD/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_DELTA/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_DELTA/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_DELTA/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_DELTA/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_DELTA/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization NUMBER/CUMULATIVE_DELTA/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/PERIODIC/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/PERIODIC/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/PERIODIC/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/PERIODIC/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/PERIODIC/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/PERIODIC/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_YTD/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_YTD/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_YTD/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_YTD/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_YTD/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_YTD/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_DELTA/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_DELTA/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_DELTA/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_DELTA/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_DELTA/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization MINUTE/CUMULATIVE_DELTA/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/PERIODIC/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/PERIODIC/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/PERIODIC/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/PERIODIC/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/PERIODIC/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/PERIODIC/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_YTD/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_YTD/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_YTD/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_YTD/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_YTD/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_YTD/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_DELTA/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_DELTA/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_DELTA/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_DELTA/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_DELTA/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization HOUR/CUMULATIVE_DELTA/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/PERIODIC/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/PERIODIC/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/PERIODIC/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/PERIODIC/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/PERIODIC/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/PERIODIC/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_YTD/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_YTD/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_YTD/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_YTD/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_YTD/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_YTD/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_DELTA/0",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_DELTA/0.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_DELTA/0.0006",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_DELTA/1",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_DELTA/100.0001",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "stored initialization ETB/CUMULATIVE_DELTA/99999999999999.9999",
+      "error": "Expected values to be strictly equal:\n\n0 !== 12\n"
+    },
+    {
+      "name": "initialization is idempotent and preserves manual plans",
+      "error": "\nInvalid `tx.monthlyPlan.createMany()` invocation in\nC:\\Users\\AaronT.LUCY\\Desktop\\Projects\\Next\\bsc\\bsc-system-dev\\bsc-system\\src\\lib\\services\\monthly-data.service.ts:358:42\n\n  355 );\n  356 \n  357 if (!records.length) return { created: 0 };\n→ 358 const created = await tx.monthlyPlan.createMany(\nValue out of range for the type: numeric field overflow"
+    },
+    {
+      "name": "plans reject unpersistable 79.99995",
+      "error": "Missing expected rejection."
+    },
+    {
+      "name": "actuals reject unpersistable 79.99995",
+      "error": "Missing expected rejection."
+    },
+    {
+      "name": "strings preserve full database precision and correction audit",
+      "error": "Monthly values must be non-negative finite numbers."
+    },
+    {
+      "name": "atomic invalid batch cannot partly change saved plans",
+      "error": "\nInvalid `prisma!.monthlyPlan.findFirstOrThrow()` invocation in\nC:\\Users\\AaronT.LUCY\\Desktop\\Projects\\Next\\bsc\\bsc-system-dev\\bsc-system\\scripts\\verify-calculation-integration.ts:90:46\n\n  87   assert(JSON.stringify(event.details).includes(\"99999999999999.9999\"));\n  88 });\n  89 await check(\"atomic invalid batch cannot partly change saved plans\", async () => {\n→ 90   const before = await prisma!.monthlyPlan.findFirstOrThrow(\nAn operation failed because it depends on one or more records that were required but not found. No record was found for a query."
+    },
+    {
+      "name": "stored roll-up keeps a just-below-80 score below 80",
+      "error": "score 80 must stay below 80"
+    },
+    {
+      "name": "wrong-year records do not contaminate evaluation or entered count",
+      "error": "Expected values to be strictly equal:\n\n1 !== 0\n"
+    },
+    {
+      "name": "invalid stored month cannot crash an entire dashboard",
+      "error": "Invalid fiscal month index: null. Expected an integer from 0 to 11."
+    },
+    {
+      "name": "foreign scorecard rows cannot affect linked activity",
+      "error": "Expected values to be strictly equal:\n\n80 !== 0\n"
+    },
+    {
+      "name": "zero weighted planned branch returns unavailable",
+      "error": "Expected values to be strictly equal:\n\n0 !== null\n"
+    },
+    {
+      "name": "reports and dashboard retain the evaluated threshold status",
+      "error": "Cannot read properties of undefined (reading '0')"
+    }
+  ],
+  "initializedActivities": 108,
+  "database": "Disposable PostgreSQL with all real migrations; removed after test"
+}

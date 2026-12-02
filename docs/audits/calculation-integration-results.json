@@ -1,0 +1,7 @@
+{
+  "cases": 136,
+  "failures": 0,
+  "samples": [],
+  "initializedActivities": 108,
+  "database": "Disposable PostgreSQL with all real migrations; removed after test"
+}

@@ -18,21 +18,73 @@ enum UnitOfMeasure {
   NUMBER
   MINUTE
   HOUR
+  ETB
+}
+
+/// Entry and aggregation method, independent of the metric's unit.
+enum TargetMetricMode {
+  PERIODIC
+  CUMULATIVE_YTD
+  CUMULATIVE_DELTA
+}
+
+/// Which way an activity moves towards its target.
+///
+/// HIGHER_IS_BETTER: achievement = actual / plan * 100
+/// LOWER_IS_BETTER:  achievement = plan / actual * 100
+///
+/// The default is HIGHER_IS_BETTER so every existing activity keeps exactly the
+/// behaviour it had before measurement direction existed.
+enum MeasurementDirection {
+  HIGHER_IS_BETTER
+  LOWER_IS_BETTER
+}
+
+/// Review lifecycle of a scorecard structure or of its monthly plans.
+enum ReviewStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+enum ReviewKind {
+  STRUCTURE
+  PLANS
+}
+
+enum NotificationKind {
+  STRUCTURE_REVIEW_REQUESTED
+  STRUCTURE_APPROVED
+  STRUCTURE_REJECTED
+  PLANS_REVIEW_REQUESTED
+  PLANS_APPROVED
+  PLANS_REJECTED
 }
 
 model Department {
   id          String   @id @default(uuid())
   name        String   @unique(map: "departments_name_key") @db.VarChar(150)
   description String?  @db.Text
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+
+  /// Optional organisational parent. Used for supervision and visibility only:
+  /// it never consolidates plans, actuals or scores between departments.
+  parentId String?
+
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  parent   Department?  @relation("DepartmentHierarchy", fields: [parentId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  children Department[] @relation("DepartmentHierarchy")
 
   users                 User[]
   scorecards            Scorecard[]
   responsibleActivities ActivityResponsibleUnit[]
+  userAccess            UserDepartmentAccess[]
 
   @@index([isActive], map: "departments_is_active_idx")
+  @@index([parentId], map: "departments_parent_id_idx")
   @@map("departments")
 }
 
@@ -52,10 +104,40 @@ model User {
   updatedMonthlyPlans   MonthlyPlan[]   @relation("MonthlyPlanUpdatedBy")
   createdMonthlyActuals MonthlyActual[] @relation("MonthlyActualCreatedBy")
   updatedMonthlyActuals MonthlyActual[] @relation("MonthlyActualUpdatedBy")
+  validatedScorecards   Scorecard[]     @relation("ScorecardValidatedBy")
+
+  submittedScorecards      Scorecard[] @relation("ScorecardSubmittedBy")
+  reviewedScorecards       Scorecard[] @relation("ScorecardReviewedBy")
+  submittedPlanScorecards  Scorecard[] @relation("ScorecardPlansSubmittedBy")
+  reviewedPlanScorecards   Scorecard[] @relation("ScorecardPlansReviewedBy")
+
+  reviewEvents       ReviewEvent[]  @relation("ReviewEventActor")
+  notifications      Notification[] @relation("NotificationRecipient")
+  auditLogs          AuditLog[]     @relation("AuditLogActor")
+  departmentAccess   UserDepartmentAccess[]
 
   @@index([departmentId], map: "users_department_id_idx")
   @@index([departmentId, isActive], map: "users_department_active_idx")
   @@map("users")
+}
+
+/// Each grant applies to exactly one department; it never includes descendants.
+model UserDepartmentAccess {
+  userId       String
+  departmentId String
+  canView      Boolean @default(true)
+  canCreate    Boolean @default(false)
+  canEdit      Boolean @default(false)
+  canDelete    Boolean @default(false)
+  canReview    Boolean @default(false)
+  updatedAt    DateTime @default(now()) @updatedAt
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade, map: "user_department_access_user_fkey")
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Cascade, map: "user_department_access_department_fkey")
+
+  @@id([userId, departmentId])
+  @@index([departmentId], map: "user_department_access_department_idx")
+  @@map("user_department_access")
 }
 
 model Scorecard {
@@ -65,15 +147,57 @@ model Scorecard {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
+  /// Set when the scorecard structure passes server-side validation.
+  /// Cleared again whenever an administrator edits a validated structure,
+  /// because such a change must be re-validated before it is trusted.
+  validatedAt DateTime?
+
+  validatedByUserId String?
+
+  /// Review state of the structure. A submitted or approved structure is
+  /// frozen; only a draft or a rejected one may be edited.
+  status ReviewStatus @default(DRAFT)
+
+  submittedAt       DateTime?
+  submittedByUserId String?
+  /// Immediate parent department whose users and administrators review the latest
+  /// submission. Null when the submission was routed to the global
+  /// administrators because the owning department has no parent.
+  reviewerDepartmentId String?
+
+  reviewedAt        DateTime?
+  reviewedByUserId  String?
+  reviewComment     String?  @db.Text
+
+  /// Review state of this scorecard's monthly plans.
+  planStatus ReviewStatus @default(DRAFT)
+
+  planSubmittedAt       DateTime?
+  planSubmittedByUserId String?
+  planReviewerDepartmentId String?
+
+  planReviewedAt        DateTime?
+  planReviewedByUserId  String?
+  planReviewComment     String?  @db.Text
+
   department Department @relation(fields: [departmentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  validatedByUser User? @relation("ScorecardValidatedBy", fields: [validatedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  submittedByUser User? @relation("ScorecardSubmittedBy", fields: [submittedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  reviewedByUser  User? @relation("ScorecardReviewedBy", fields: [reviewedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  planSubmittedByUser User? @relation("ScorecardPlansSubmittedBy", fields: [planSubmittedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  planReviewedByUser  User? @relation("ScorecardPlansReviewedBy", fields: [planReviewedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
   perspectives   Perspective[]
   monthlyPlans   MonthlyPlan[]
   monthlyActuals MonthlyActual[]
+  reviewEvents   ReviewEvent[]
 
   @@unique([departmentId, year], map: "scorecards_department_year_key")
   @@index([departmentId], map: "scorecards_department_id_idx")
   @@index([year], map: "scorecards_year_idx")
+  @@index([status], map: "scorecards_status_idx")
+  @@index([planStatus], map: "scorecards_plan_status_idx")
   @@map("scorecards")
 }
 
@@ -119,9 +243,15 @@ model Activity {
   name          String        @db.VarChar(250)
   weight        Decimal       @db.Decimal(7, 4)
   unitOfMeasure UnitOfMeasure
+  /// Whether a larger actual is better (revenue, output) or a smaller one is
+  /// better (cost, downtime, turnover). Defaults to the historical behaviour.
+  direction     MeasurementDirection @default(HIGHER_IS_BETTER)
+  targetMetricMode TargetMetricMode @default(PERIODIC)
   annualTarget  Decimal       @db.Decimal(18, 4)
   baseline      Decimal       @db.Decimal(18, 4)
   remark        String?       @db.Text
+  /// Imported labels that could not be uniquely matched to an active department.
+  responsibleUnitLabels String[] @default([])
   sortOrder     Int           @default(0)
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
@@ -206,4 +336,66 @@ model MonthlyActual {
   @@index([scorecardId, year, month], map: "monthly_actuals_scorecard_year_month_idx")
   @@index([activityId, year, month], map: "monthly_actuals_activity_year_month_idx")
   @@map("monthly_actuals")
+}
+
+/// Append-only review history.
+///
+/// Each submission, approval or rejection adds a row. A rejected submission
+/// keeps its comment and decision here even after the record is edited and
+/// re-submitted, so the review trail is never rewritten.
+model ReviewEvent {
+  id          String       @id @default(uuid())
+  scorecardId String
+  kind        ReviewKind
+  fromStatus  ReviewStatus
+  toStatus    ReviewStatus
+  comment     String?      @db.Text
+  actorId     String?
+  /// Snapshot of the actor's username, so history survives account deletion.
+  actorName   String?      @db.VarChar(80)
+  createdAt   DateTime     @default(now())
+
+  scorecard Scorecard @relation(fields: [scorecardId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  actor     User?     @relation("ReviewEventActor", fields: [actorId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([scorecardId, createdAt], map: "review_events_scorecard_created_idx")
+  @@map("review_events")
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  kind      NotificationKind
+  title     String           @db.VarChar(200)
+  body      String           @db.Text
+  link      String?          @db.VarChar(500)
+  /// Idempotency key so a retried submission cannot duplicate a notification.
+  dedupeKey String?          @unique(map: "notifications_dedupe_key")
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([userId, readAt], map: "notifications_user_read_idx")
+  @@index([userId, createdAt], map: "notifications_user_created_idx")
+  @@map("notifications")
+}
+
+/// Audit trail for privileged actions: approvals, rejections, reopens and
+/// administrative corrections to locked data.
+model AuditLog {
+  id         String   @id @default(uuid())
+  actorId    String?
+  actorName  String?  @db.VarChar(80)
+  action     String   @db.VarChar(100)
+  entityType String   @db.VarChar(50)
+  entityId   String   @db.VarChar(100)
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation("AuditLogActor", fields: [actorId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([entityType, entityId, createdAt], map: "audit_logs_entity_created_idx")
+  @@index([actorId, createdAt], map: "audit_logs_actor_created_idx")
+  @@map("audit_logs")
 }

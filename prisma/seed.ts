@@ -136,6 +136,7 @@ async function main(): Promise<void> {
         role: UserRole.ADMIN,
         departmentId: administrationDepartment.id,
         isActive: true,
+        departmentAccess: { create: [...departmentRecords.values()].map((department) => ({ departmentId: department.id, canView: true, canCreate: true, canEdit: true, canDelete: true, canReview: true })) },
       },
     });
 

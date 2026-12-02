@@ -1,0 +1,23 @@
+{
+  "build": "Isolated production build using Next.js webpack",
+  "database": "Disposable PostgreSQL; all real migrations",
+  "browser": "Headless Microsoft Edge",
+  "cases": [
+    "Sign in and open the real monthly workspace",
+    "Initialize all 432 plans through the server action without overflow",
+    "Reject excess precision before saving and show a clear message",
+    "Fill periodic, snapshot and increment actuals in all units and directions",
+    "September draft score and every activity status agree with independent arithmetic",
+    "Whole-year preview gives missing required actuals zero credit",
+    "Save actuals, reload, and retain exact amounts and preview result",
+    "Administrative correction preserves the fourth decimal and records history",
+    "Clearing a saved actual cannot create a preview that differs from the saved result",
+    "Dashboard filters use the same evaluated period and perspective",
+    "Report page and CSV export load under the calculation filters",
+    "PDF export generates a readable report from the same filtered data",
+    "Activity editor retains exact annual target and rejects excess precision",
+    "A 99.9990% weight total remains incomplete in the editor and is refused by validation"
+  ],
+  "pageErrors": [],
+  "passed": true
+}

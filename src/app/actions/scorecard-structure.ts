@@ -1,7 +1,9 @@
 "use server";
+import type { TargetMetricMode } from "@/lib/target-metric";
 
 import { revalidatePath } from "next/cache";
 import { UnitOfMeasure } from "@/generated/prisma";
+import type { MeasurementDirection } from "@/lib/measurement";
 
 import {
   createActivity,
@@ -228,10 +230,13 @@ export async function createActivityAction(input: {
   name: string;
   weight: number;
   unitOfMeasure: UnitOfMeasure;
-  annualTarget: number;
-  baseline?: number;
+  annualTarget: number | string;
+  baseline?: number | string;
   remark?: string;
+  direction?: MeasurementDirection;
+  targetMetricMode?: TargetMetricMode;
   responsibleDepartmentIds: string[];
+  responsibleUnitLabels?: string[];
 }): Promise<ActionResult> {
   try {
     const actor = await getActor();
@@ -256,10 +261,13 @@ export async function updateActivityAction(input: {
   name: string;
   weight: number;
   unitOfMeasure: UnitOfMeasure;
-  annualTarget: number;
-  baseline?: number;
+  annualTarget: number | string;
+  baseline?: number | string;
   remark?: string;
+  direction?: MeasurementDirection;
+  targetMetricMode?: TargetMetricMode;
   responsibleDepartmentIds: string[];
+  responsibleUnitLabels?: string[];
 }): Promise<ActionResult> {
   try {
     const actor = await getActor();

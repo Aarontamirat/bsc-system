@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { PageHeader } from "@/components/page-header";
 import { MonthlyDataWorkspace } from "@/components/data-entry/monthly-data-workspace";
 import { getScorecardActorOrRedirect } from "@/lib/scorecard-actor";
@@ -23,7 +24,7 @@ export default async function DataEntryPage({ searchParams }: DataEntryPageProps
         title="Monthly performance data"
         description="Maintain monthly plans and actual performance values across the July-to-June fiscal year."
       />
-      <MonthlyDataWorkspace initialData={data} />
+      <MonthlyDataWorkspace key={createHash("sha256").update(JSON.stringify(data)).digest("hex")} initialData={data} />
     </div>
   );
 }
