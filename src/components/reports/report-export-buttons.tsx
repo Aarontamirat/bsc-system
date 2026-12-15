@@ -30,10 +30,22 @@ import {
   reportMonthlyCellText,
   reportStatusStyle,
 } from "@/lib/report-cells";
+import {
+  PERFORMANCE_WEIGHT_REPORT_DESCRIPTION,
+  PERFORMANCE_WEIGHT_REPORT_TITLE,
+  formatPerformanceWeight,
+  formatPerformanceWeightScore,
+  isPerformanceWeightPreview,
+  performanceWeightNotes,
+} from "@/lib/performance-weight-report";
+import type { PerformanceWeightPeriod } from "@/lib/performance-weight-allocation";
+import { TARGET_METRIC_DEFINITIONS } from "@/lib/target-metric";
 import { reviewStatusLabel } from "@/lib/review";
 import type {
   ConsolidatedReportDto,
+  PerformanceWeightAllocationRow,
   ReportDepartmentGroup,
+  ReportMonth,
   ReportRow,
 } from "@/lib/report-types";
 
@@ -65,6 +77,48 @@ const COLUMN_WIDTHS: Record<ReportColumnKey, number> = {
   responsibleUnits: 36,
 };
 
+function allocationNotes(
+  row: PerformanceWeightAllocationRow,
+  months: ReportMonth[],
+): string {
+  return performanceWeightNotes(row, months).map(({ issue, periods }) =>
+    periods.length ? `${periods.join(", ")} — ${issue}` : issue,
+  ).join(" ");
+}
+
+function allocationPeriodText(period: PerformanceWeightPeriod | undefined) {
+  const weight = period?.allocatedWeight ?? null;
+  const score = period?.score ?? null;
+  return [
+    weight === null && period?.knownAllocatedWeight != null
+      ? `Known ${formatPerformanceWeight(period.knownAllocatedWeight)}`
+      : formatPerformanceWeight(weight),
+    score === null && period?.knownScore != null
+      ? `Known ${formatPerformanceWeightScore(period.knownScore)}`
+      : formatPerformanceWeightScore(score),
+  ];
+}
+
+function allocationPeriodHeaders(prefix: string) {
+  return [
+    `${prefix} weight (%)`,
+    `${prefix} known weight subtotal (%)`,
+    `${prefix} achievement (%)`,
+    `${prefix} score (pts)`,
+    `${prefix} known score subtotal (pts)`,
+  ];
+}
+
+function allocationPeriodValues(period: PerformanceWeightPeriod | undefined) {
+  return [
+    period?.allocatedWeight,
+    period?.allocatedWeight == null ? period?.knownAllocatedWeight : null,
+    period?.achievement,
+    period?.score,
+    period?.score == null ? period?.knownScore : null,
+  ];
+}
+
 export function ReportExportButtons({ report, multiDepartment }: Props) {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingCsv, setIsExportingCsv] = useState(false);
@@ -75,6 +129,7 @@ export function ReportExportButtons({ report, multiDepartment }: Props) {
     showMonthlyBreakdown,
     periodIdentifier,
     options,
+    performanceWeightAllocations,
   } = report;
 
   const groupRows = (group: ReportDepartmentGroup) =>
@@ -223,6 +278,72 @@ export function ReportExportButtons({ report, multiDepartment }: Props) {
 
         csvLines.push(rowData.map(escapeCsv).join(","));
       });
+
+      if (performanceWeightAllocations.length > 0) {
+        const asOf = `As of ${months.at(-1)?.identifier}`;
+        const selectedRange = `Selected range ${periodIdentifier}`;
+        const allocationHeaders = [
+          "Department",
+          "Level",
+          "Scorecard item",
+          "Perspective",
+          "Objective",
+          "Activity",
+          "Allocation basis",
+          "Structure status",
+          "Plan status",
+          "Target metric method",
+          "Unit",
+          "Annual target",
+          "Assigned weight within parent (%)",
+          "Annual scorecard share (%)",
+          `${selectedRange} target`,
+          `${selectedRange} actual`,
+          ...allocationPeriodHeaders(selectedRange),
+          `${asOf} target`,
+          `${asOf} actual`,
+          ...allocationPeriodHeaders(asOf),
+          ...months.flatMap((month) => allocationPeriodHeaders(month.identifier)),
+          "Allocation notes",
+        ];
+
+        csvLines.push(
+          "",
+          escapeCsv(PERFORMANCE_WEIGHT_REPORT_TITLE),
+          escapeCsv(PERFORMANCE_WEIGHT_REPORT_DESCRIPTION),
+          allocationHeaders.map(escapeCsv).join(","),
+        );
+
+        for (const row of performanceWeightAllocations) {
+          const { allocation } = row;
+          const activityAllocation = row.kind === "activity" ? allocation : null;
+          const values = [
+            row.departmentName,
+            row.kind,
+            row.name,
+            row.perspectiveName,
+            row.objectiveName,
+            row.kind === "activity" ? row.name : null,
+            isPerformanceWeightPreview(row) ? "Plan preview" : "Approved plan",
+            reviewStatusLabel(row.structureStatus),
+            reviewStatusLabel(row.planStatus),
+            row.targetMetricMode,
+            row.unit,
+            row.annualTarget,
+            row.assignedWeight,
+            row.annualWeight,
+            activityAllocation?.range.target,
+            activityAllocation?.range.actual,
+            ...allocationPeriodValues(allocation?.range),
+            activityAllocation?.asOf.target,
+            activityAllocation?.asOf.actual,
+            ...allocationPeriodValues(allocation?.asOf),
+            ...months.flatMap((_, index) => allocationPeriodValues(allocation?.monthly[index])),
+            allocationNotes(row, months),
+          ];
+          csvLines.push(values.map(escapeCsv).join(","));
+        }
+      }
 
       // CRLF is intentional: it is the most interoperable line ending for
       // spreadsheet applications on Windows and enterprise environments.
@@ -595,15 +716,131 @@ export function ReportExportButtons({ report, multiDepartment }: Props) {
             data.cell.styles.halign = "center";
           }
         },
-        didDrawPage: () => {
-          drawHeader();
-          drawPageChrome(
-            1,
-            (doc as unknown as { internal: { getNumberOfPages(): number } })
-              .internal.getNumberOfPages(),
-          );
-        },
+        didDrawPage: drawHeader,
       });
+
+      if (performanceWeightAllocations.length > 0) {
+        const description = `${PERFORMANCE_WEIGHT_REPORT_DESCRIPTION} Each period shows weight and score. Known values are subtotals. The selected range and as-of period also show the percentage of allocated weight earned.`;
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8);
+        const descriptionLines = doc.splitTextToSize(description, contentWidth);
+        const allocationStartY = 25 + descriptionLines.length * 3.6;
+        const lastMonth = months.at(-1);
+        const allocationHeaders = [
+          "Scorecard item",
+          "Annual\nscorecard share",
+          "Selected\nrange",
+          `As of\n${lastMonth?.longName}`,
+          ...months.map((month) => month.shortName),
+        ];
+        const allocationBody = performanceWeightAllocations.flatMap((row) => {
+          const { allocation } = row;
+          const kind = row.kind.charAt(0).toUpperCase() + row.kind.slice(1);
+          const itemContext = [
+            kind,
+            row.kind === "scorecard" ? row.departmentName : null,
+            row.kind === "objective" ? row.perspectiveName : row.objectiveName,
+            row.targetMetricMode
+              ? TARGET_METRIC_DEFINITIONS[row.targetMetricMode].label
+              : null,
+          ].filter(Boolean).join(" · ");
+          const annualWeights = [
+            formatPerformanceWeight(row.annualWeight),
+            row.assignedWeight === null
+              ? null
+              : `${formatPerformanceWeight(row.assignedWeight)} assigned`,
+          ].filter(Boolean).join("\n");
+          const planContext = row.kind === "scorecard"
+            ? [
+                isPerformanceWeightPreview(row) ? "Plan preview" : null,
+                `Structure ${reviewStatusLabel(row.structureStatus)} · Plans ${reviewStatusLabel(row.planStatus)}`,
+              ].filter(Boolean).join("\n")
+            : null;
+          const itemCells = [
+            [row.name, itemContext, planContext].filter(Boolean).join("\n"),
+            annualWeights,
+            [
+              ...allocationPeriodText(allocation?.range),
+              formatPerformanceWeight(allocation?.range.achievement ?? null),
+            ].join("\n"),
+            [
+              ...allocationPeriodText(allocation?.asOf),
+              formatPerformanceWeight(allocation?.asOf.achievement ?? null),
+            ].join("\n"),
+            ...months.map((_, index) =>
+              allocationPeriodText(allocation?.monthly[index]).join("\n"),
+            ),
+          ];
+          const notes = allocationNotes(row, months);
+
+          return notes
+            ? [
+                itemCells,
+                [{
+                  content: notes,
+                  colSpan: allocationHeaders.length,
+                  styles: { fillColor: slate50, textColor: slate700 },
+                }],
+              ]
+            : [itemCells];
+        });
+
+        // Split weight and score onto separate lines to fit a full fiscal year
+        // at the same landscape page size as the primary report.
+        const itemWidth = months.length > 8 ? 48 : 65;
+        const fixedWidths = [itemWidth, 22, 21, 22];
+        const availableWidth = contentWidth - fixedWidths.reduce((total, width) => total + width, 0);
+        const monthlyWidth = Math.min(25, availableWidth / months.length);
+        const allocationColumnStyles = Object.fromEntries(
+          allocationHeaders.map((_, index) => [
+            index,
+            {
+              cellWidth: fixedWidths[index] ?? monthlyWidth,
+              halign: index === 0 ? "left" as const : "right" as const,
+            },
+          ]),
+        );
+
+        doc.addPage();
+        autoTable(doc, {
+          margin: {
+            top: allocationStartY,
+            right: PDF_MARGIN,
+            bottom: PDF_FOOTER_HEIGHT + 2,
+            left: PDF_MARGIN,
+          },
+          head: [allocationHeaders],
+          body: allocationBody,
+          theme: "grid",
+          tableWidth: "wrap",
+          styles: {
+            font: "helvetica",
+            fontSize: 7.5,
+            cellPadding: 1.3,
+            lineColor: slate200,
+            lineWidth: 0.25,
+            textColor: slate700,
+            valign: "top",
+          },
+          headStyles: {
+            fillColor: navy,
+            textColor: white,
+            halign: "center",
+          },
+          columnStyles: allocationColumnStyles,
+          willDrawPage: () => {
+            doc.setFont("helvetica", "bold");
+            doc.setFontSize(14);
+            doc.setTextColor(...navy);
+            doc.text(PERFORMANCE_WEIGHT_REPORT_TITLE, PDF_MARGIN, 13);
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(8);
+            doc.setTextColor(...slate700);
+            doc.text(report.range.label, PDF_MARGIN, 19);
+            doc.text(descriptionLines, PDF_MARGIN, 24);
+          },
+        });
+      }
 
       // A second pass makes the "Page X of Y" footer correct on every page
       // after autoTable has finished generating them all.

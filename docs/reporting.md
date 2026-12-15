@@ -37,6 +37,10 @@ Filters change what you are looking at; they do not change the scorecard or its 
 
 In a multi-department view, each department remains a separate group. The report does not sum raw values across departments.
 
+## Performance weight allocation
+
+**Weight allocation** shows the annual share, monthly allocation and points, selected-range contribution, and fiscal year-to-date contribution. It covers periodic and cumulative activities and adds their contributions to each objective, perspective, and scorecard total. Select a value to open its saved inputs, formula, and contributing rows. See the [Performance weight allocation user manual](performance-weight-allocation.md).
+
 ## Export and print
 
 Use **Export data** to create:
@@ -46,6 +50,7 @@ Use **Export data** to create:
 - **Print view:** your browser’s print dialog.
 
 Exports include the report scope, period, identifier, detail level, filters/options, and generation time. CSV cells are protected against spreadsheet-formula injection when exported.
+The performance weight allocation section follows the selected detail level in CSV, PDF, and print.
 
 ## Good reporting practice
 

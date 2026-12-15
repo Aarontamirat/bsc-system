@@ -8,6 +8,11 @@ import type { ReportColumnKey } from "@/lib/report-columns";
 import type { ReportOptions } from "@/lib/report-options";
 import type { ReviewStatus } from "@/lib/review";
 import type { ReportFilterTree } from "@/lib/report-views";
+import type {
+  PerformanceWeightAllocation,
+  PerformanceWeightPeriod,
+  WeightCalculationStep,
+} from "@/lib/performance-weight-allocation";
 
 export type ReportMonth = {
   index: number;
@@ -39,6 +44,7 @@ export type ReportRow = {
   weight: number;
   baseline: number;
   annualTarget: number;
+  annualTargetExact?: string;
   responsibleUnits: string[];
   /** Twelve monthly plan values in fiscal order; zero where none is stored. */
   plans: number[];
@@ -118,6 +124,59 @@ export type ReportDepartmentSummary = {
   reason: string | null;
 };
 
+export type PerformanceWeightAllocationRow = {
+  key: string;
+  scorecardId: string;
+  parentKey: string | null;
+  kind: "scorecard" | "perspective" | "objective" | "activity";
+  name: string;
+  departmentName: string;
+  perspectiveName: string | null;
+  objectiveName: string | null;
+  /** Configured weight within the parent. */
+  assignedWeight: number | null;
+  /** Effective weight as a percentage of the whole scorecard. */
+  annualWeight: string;
+  annualTarget: string | null;
+  unit: UnitOfMeasure | null;
+  targetMetricMode: TargetMetricMode | null;
+  structureStatus: ReviewStatus;
+  planStatus: ReviewStatus;
+  allocation: PerformanceWeightAllocation | null;
+  issue: string | null;
+};
+
+export type PerformanceWeightTracePeriod =
+  | "annual"
+  | "range"
+  | "as-of"
+  | `month-${number}`;
+
+export type PerformanceWeightTraceDto = {
+  row: PerformanceWeightAllocationRow;
+  range: ConsolidatedReportDto["range"];
+  months: ReportMonth[];
+  period: PerformanceWeightTracePeriod;
+  periodLabel: string;
+  result: PerformanceWeightPeriod | null;
+  steps: WeightCalculationStep[];
+  inputs: {
+    month: ReportMonth;
+    target: string | null;
+    actual: string | null;
+    inPeriod: boolean;
+    result: PerformanceWeightPeriod | null;
+  }[];
+  contributors: {
+    key: string;
+    name: string;
+    kind: PerformanceWeightAllocationRow["kind"];
+    annualWeight: string;
+    result: PerformanceWeightPeriod | null;
+    issue: string | null;
+  }[];
+};
+
 export type ConsolidatedReportDto = {
   range: {
     fiscalYear: number;
@@ -195,6 +254,7 @@ export type ConsolidatedReportDto = {
    */
   optionNotices: string[];
   groups: ReportDepartmentGroup[];
+  performanceWeightAllocations: PerformanceWeightAllocationRow[];
   departmentSummaries: ReportDepartmentSummary[];
   /**
    * Overall score. Only meaningful for a single-department report; null when

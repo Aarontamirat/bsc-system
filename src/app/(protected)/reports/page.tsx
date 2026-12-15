@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Filter,
   Layers,
+  Scale,
   Target,
 } from "lucide-react";
 
@@ -15,6 +16,13 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ReportExportButtons } from "@/components/reports/report-export-buttons";
 import { ReportOptionsPanel } from "@/components/reports/report-options-panel";
+import { ReportPerformanceWeightAllocation } from "@/components/reports/report-performance-weight-allocation";
+import {
+  CONSOLIDATED_REPORT_FILTERS_ID,
+  PERFORMANCE_WEIGHT_FOCUS_PARAM,
+  PERFORMANCE_WEIGHT_SECTION_ID,
+  PERFORMANCE_WEIGHT_VIEW_PARAM,
+} from "@/lib/performance-weight-report";
 import { getScorecardActorOrRedirect } from "@/lib/scorecard-actor";
 import { getConsolidatedReport } from "@/lib/services/report.service";
 import { reportCellText } from "@/lib/report-cells";
@@ -241,7 +249,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const actor = await getScorecardActorOrRedirect();
   const params = await searchParams;
 
-  const report = await getConsolidatedReport(actor, {
+  const reportQuery = {
     scorecardId: readParam(params, "scorecardId"),
     departmentId: readParam(params, "departmentId"),
     allDepartments: readParam(params, "allDepartments"),
@@ -256,7 +264,14 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     status: readParam(params, "status"),
     perspectives: readParam(params, "perspectives"),
     objectives: readParam(params, "objectives"),
-  });
+  };
+  const report = await getConsolidatedReport(actor, reportQuery);
+  const allocationReportQuery = new URLSearchParams();
+  for (const [key, value] of Object.entries(reportQuery)) {
+    if (value !== null && key !== "fiscalYear" && key !== "startMonthIndex" && key !== "endMonthIndex") {
+      allocationReportQuery.set(key, value);
+    }
+  }
 
   const { options } = report;
   const multiDepartment = report.groups.length > 1;
@@ -271,7 +286,15 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
           title="Scorecard performance report"
           description="Period-based departmental performance from persisted plans, actuals, reported achievement and weighted scores."
         />
-        <div className="print:hidden">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 print:hidden">
+          {report.performanceWeightAllocations.length > 0 ? (
+            <a
+              href={`#${PERFORMANCE_WEIGHT_SECTION_ID}`}
+              className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-lg px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-sky-600 dark:text-slate-200 dark:hover:bg-slate-800">
+              <Scale aria-hidden="true" className="size-4" />
+              Weight allocation
+            </a>
+          ) : null}
           <ReportExportButtons
             report={report}
             multiDepartment={multiDepartment}
@@ -281,7 +304,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
 
       <Card className="print:hidden">
         <CardContent className="p-4 sm:p-5">
-          <form className="flex flex-col gap-4">
+          <form id={CONSOLIDATED_REPORT_FILTERS_ID} className="flex flex-col gap-4">
             <div className="grid flex-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1.5">
                 <label
@@ -740,6 +763,15 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
               </tbody>
             </table>
           </div>
+
+          <ReportPerformanceWeightAllocation
+            range={report.range}
+            months={report.months}
+            performanceWeightAllocations={report.performanceWeightAllocations}
+            reportQuery={allocationReportQuery.toString()}
+            initialView={readParam(params, PERFORMANCE_WEIGHT_VIEW_PARAM) === "monthly" ? "monthly" : "overview"}
+            focusId={readParam(params, PERFORMANCE_WEIGHT_FOCUS_PARAM)}
+          />
 
           {multiDepartment ? (
             <Card>

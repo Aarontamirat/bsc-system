@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 
+import {
+  formatPerformanceWeight,
+  formatPerformanceWeightScore,
+} from "../src/lib/performance-weight-report";
 import { REPORT_COLUMN_KEYS, type ReportColumnKey } from "../src/lib/report-columns";
 import {
   escapeCsvField,
@@ -301,6 +305,10 @@ const row: ReportRow = {
   assert.equal(formatReportNumber(null), "—");
   assert.equal(formatReportNumber(undefined), "—");
   assert.equal(formatReportNumber(Number.NaN), "—");
+  assert.equal(formatPerformanceWeight("0.00000000000001"), "<0.0001%");
+  assert.equal(formatPerformanceWeightScore("0.00000000000001"), "<0.0001 pts");
+  assert.equal(formatPerformanceWeight("0"), "0%");
+  assert.equal(formatPerformanceWeightScore(null), "—");
 }
 
 console.log("Report export verification completed successfully.");
